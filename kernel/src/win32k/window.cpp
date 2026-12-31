@@ -449,7 +449,7 @@ void ensure_surface(Window* t) {
     if (t->surf && t->surf_w == cx && t->surf_h == cy) return;
     auto* n = gp<u32>(shm_alloc(u64(cx) * u64(cy) * 4));
     // New memory is zeros already, and takes no room until somebody reads or writes it: nor does an old picture without anything on it.
-    const u32 undrawn = t->no_bitmap() || t->layer() ? 0 : t->blank_until == 1 ? 0x00FFFFFF : kUndrawn;
+    const u32 undrawn = t->no_bitmap() || t->layer() ? 0 : (t->exstyle() & 0x200000) ? (t->dark ? 0x00202020u : 0x00FFFFFFu) : t->blank_until == 1 ? 0x00FFFFFF : kUndrawn;
     const bool drawn = t->surf && (undrawn || !shm_untouched(t->surf, u64(t->surf_w) * t->surf_h * 4));
     for (i32 y = 0; y < cy; ++y) {
         const i32 keep = drawn && y < t->surf_h ? std::min(cx, t->surf_w) : 0;

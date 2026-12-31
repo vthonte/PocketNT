@@ -393,6 +393,15 @@ Rect visible_frame(Window* w) {
 void opaque_window(Window* w, const Rect& r) {
     copy_window(w, r);
     show_glass(w, r);
+    // A WS_EX_NOREDIRECTIONBITMAP window with a DirectComposition overlay has no GDI redirection
+    // bitmap; use DWM's backdrop colour (matching draw_glass) so transparent swapchain pixels never
+    // expose stale or white kUndrawn / WM_ERASEBKGND regions on resize, move, or restore.
+    if (w->over && (w->exstyle() & 0x200000)) {
+        const Rect c = intersect(r, w->client());
+        const u32 back = w->dark ? 0x202020u : 0xFFFFFFu;
+        for (i32 y = c.top; y < c.bottom; ++y)
+            std::fill_n(frame_pixels() + size_t(y) * g_to.w + c.left, c.width(), back);
+    }
     if (w->overlays) lay_over(w, r);
 }
 
