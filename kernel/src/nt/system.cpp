@@ -532,6 +532,9 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             std::memset(gp<void>(buf), 0, 0x20);
             if (ret) *ret = 0x20;
             return st::SUCCESS;
+        case 0x86:  // SystemPolicyInformation: no ClipSp/software policy value configured
+            if (len < 0x20) return st::INFO_LENGTH_MISMATCH;
+            return st::OBJECT_NAME_NOT_FOUND;
         case 0xFD:
             return handle_count(buf, len, ret);
         case 0x46:   // SystemObjectSecurityMode

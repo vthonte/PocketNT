@@ -498,8 +498,6 @@ u32 allowed_access(u64 sd, const Token& who, const u32* gm, u64 self) {
         static constexpr u8 principal_self[12] = {1, 1, 0, 0, 0, 0, 0, 5, 10};
         if (self && !std::memcmp(gp<void>(sid), principal_self, sizeof principal_self)) sid = self;
         if (user[1] == *gp<u8>(sid + 1) && std::memcmp(user, gp<void>(sid), 8 + 4 * user[1]) == 0) return true;
-        // S-1-5-80-...: one service. All of them run as SYSTEM, and a token does not say which it is for: it may do what any of them may.
-        if (counts == 4 && who.account == Account::System && *gp<u8>(sid + 1) == 6 && *gp<u8>(sid + 7) == 5 && *gp<u32>(sid + 8) == 80) return true;
         for (auto& g : mine)
             if (g.attributes & counts && g.authority == *gp<u8>(sid + 7) && g.count == *gp<u8>(sid + 1) &&
                 std::memcmp(g.subs, gp<void>(sid + 8), 4u * g.count) == 0)
