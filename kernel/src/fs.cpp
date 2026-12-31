@@ -344,6 +344,10 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
     const bool mf_real = system && ieq(comps[2], u"pntmf1.dll");
     if (mf_real) comps[2] = u"mf.dll";
     const bool mf = system && ieq(comps[2], u"mf.dll");
+    // Same pattern for DirectShow's devenum.dll (video input devices -> pntcamera.dll).
+    const bool devenum_real = system && ieq(comps[2], u"pntdevenum1.dll");
+    if (devenum_real) comps[2] = u"devenum.dll";
+    const bool devenum = system && ieq(comps[2], u"devenum.dll");
 
     // Let the host walk the whole path once when the spelling matches. On a miss
     // we still need to resolve case and distinguish a missing leaf from a missing parent.
@@ -414,6 +418,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
     }
     if (sxs && !windows_own) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntsxs64.dll" : "pntsxs.dll"));
     if (mf && !mf_real) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntmf64.dll" : "pntmf.dll"));
+    if (devenum && !devenum_real) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntdevenum64.dll" : "pntdevenum.dll"));
     // The Windows Update Agent ends the program that asks it if its other files are missing, as in a root made before 0.2.6:
     // there, there is no such agent, which programs take for an answer.
     struct stat agent;

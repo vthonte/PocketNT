@@ -1,0 +1,7 @@
+; DirectShow device enumerator forwarder; pntdevenum1.dll is Windows' own devenum.dll (kernel/src/fs.cpp).
+LIBRARY pntdevenum.dll
+EXPORTS
+    DllCanUnloadNow = pntcamera.DShowCanUnloadNow @1
+    DllGetClassObject = pntcamera.DShowGetClassObject @2
+    DllRegisterServer = pntdevenum1.DllRegisterServer @3
+    DllUnregisterServer = pntdevenum1.DllUnregisterServer @4

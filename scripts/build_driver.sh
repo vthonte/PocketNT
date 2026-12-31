@@ -36,7 +36,7 @@ echo "[driver] ${dir}pntaudio$to.dll"
 # pntcamera.dll, the Media Foundation video capture shim backed by Android's Camera2 daemon.
 zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -fms-extensions -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers \
-    -o ${dir}pntcamera$to.dll driver/camera/*.cpp driver/camera/pntcamera.def -lole32 -lmfplat -lmfuuid -luser32
+    -o ${dir}pntcamera$to.dll driver/camera/*.cpp driver/camera/pntcamera.def -lole32 -loleaut32 -lmfplat -lmfuuid -luser32
 rm -f ${dir}pntcamera$to.lib ${dir}pntcamera$to.pdb
 echo "[driver] ${dir}pntcamera$to.dll"
 # Optional pntmf.dll forwarder (generated from Windows' mf.dll via scripts/gen_mf_forwarders.py).
@@ -45,6 +45,10 @@ if [ -f driver/camera/pntmf.def ]; then
     rm -f ${dir}pntmf$to.lib ${dir}pntmf$to.pdb
     echo "[driver] ${dir}pntmf$to.dll"
 fi
+# DirectShow devenum.dll forwarder (video capture devices -> pntcamera.dll).
+zig c++ -target $cpu-windows-gnu -O2 -s -shared -o ${dir}pntdevenum$to.dll driver/camera/pntmf_stub.c driver/camera/pntdevenum.def
+rm -f ${dir}pntdevenum$to.lib ${dir}pntdevenum$to.pdb
+echo "[driver] ${dir}pntdevenum$to.dll"
 # pntvk.dll, the Vulkan ICD forwarding calls to Android's pntvk daemon.
 zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type \
@@ -84,7 +88,7 @@ rm -f build/guest/pntaudio64.lib build/guest/pntaudio64.pdb
 echo "[driver] build/guest/pntaudio64.dll (arm64ec)"
 arm64ec-w64-mingw32-clang++ -std=c++20 -O2 -s -static -mguard=cf -fno-exceptions -fno-rtti -fms-extensions -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers \
-    -o build/guest/pntcamera64.dll driver/camera/*.cpp driver/camera/pntcamera.def -lole32 -lmfplat -lmfuuid -luser32
+    -o build/guest/pntcamera64.dll driver/camera/*.cpp driver/camera/pntcamera.def -lole32 -loleaut32 -lmfplat -lmfuuid -luser32
 rm -f build/guest/pntcamera64.lib build/guest/pntcamera64.pdb
 echo "[driver] build/guest/pntcamera64.dll (arm64ec)"
 arm64ec-w64-mingw32-clang++ -std=c++20 -O2 -s -static -mguard=cf -fms-extensions -shared \
@@ -105,4 +109,7 @@ if [ $ec = 0 ]; then
 fi
 if [ -f driver/camera/pntmf.def ] && [ -f build/guest/x64/pntmf.dll ]; then
     cp build/guest/x64/pntmf.dll build/guest/pntmf64.dll
+fi
+if [ -f build/guest/x64/pntdevenum.dll ]; then
+    cp build/guest/x64/pntdevenum.dll build/guest/pntdevenum64.dll
 fi

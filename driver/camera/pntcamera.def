@@ -5,3 +5,5 @@ EXPORTS
     MFCreateDeviceSourceActivate = PntMFCreateDeviceSourceActivate
     DllCanUnloadNow = PntCameraCanUnloadNow
     DllGetClassObject = PntCameraGetClassObject
+    DShowCanUnloadNow = PntDShowCanUnloadNow
+    DShowGetClassObject = PntDShowGetClassObject
