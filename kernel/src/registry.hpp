@@ -88,6 +88,8 @@ NTSTATUS reg_create(const std::u16string& path, u32 options, const std::u16strin
 NTSTATUS reg_delete(RegNode& n);
 // The root of the hive that a program keeps in this file, which is made if there is none.
 NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out);
+// Saves a key subtree into an open file as a PocketNT-marked app hive.
+NTSTATUS reg_save_key(RegNode& src, int fd);
 // Whether a key is the root of the person's own registry, which is there from the start.
 bool reg_is_users(const RegNode& n);
 NTSTATUS reg_rename(RegNode& n, const std::u16string& name);

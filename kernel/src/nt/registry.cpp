@@ -1,6 +1,7 @@
 // Registry system calls over the tree in registry.cpp.
 #include <cstring>
 
+#include "../file.hpp"
 #include "../fs.hpp"
 #include "../log.hpp"
 #include "../registry.hpp"
@@ -577,5 +578,17 @@ NTSYS(NtLoadKeyEx) { return load_key(c.arg(0), c.arg(1), c.arg32(2), c.arg32(5),
 NTSYS(NtLoadKey3) { return load_key(c.arg(0), c.arg(1), c.arg32(2), c.arg32(5), c.arg(6)); }
 NTSYS(NtUnloadKey) { return unload_key(c.arg(0)); }
 NTSYS(NtUnloadKey2) { return unload_key(c.arg(0)); }
+
+static NTSTATUS save_key(u64 key_h, u64 file_h) {
+    NTSTATUS s;
+    auto k = key_of(key_h, s);
+    if (!k) return s;
+    auto f = ref_as<File>(file_h, ObjType::File, s);
+    if (!f) return s;
+    return reg_save_key(*k->node, f->fd);
+}
+
+NTSYS(NtSaveKey) { return save_key(c.arg(0), c.arg(1)); }
+NTSYS(NtSaveKeyEx) { return save_key(c.arg(0), c.arg(1)); }
 
 }  // namespace pn

@@ -823,6 +823,11 @@ extern "C" HRESULT WINAPI PntDevicePart(IMMDevice*, void** out) {
     return E_NOTIMPL;
 }
 
+extern "C" HRESULT WINAPI PntMMDevApi25(void*, void** out) {
+    if (out) *out = nullptr;
+    return E_NOTIMPL;
+}
+
 extern "C" HRESULT WINAPI PntDevicePartInterface(void*, GUID, void** out) {
     if (out) *out = nullptr;
     return E_NOTIMPL;

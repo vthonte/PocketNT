@@ -2127,6 +2127,24 @@ NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out) {
     return st::SUCCESS;
 }
 
+NTSTATUS reg_save_key(RegNode& src, int fd) {
+    if (fd < 0) return st::INVALID_HANDLE;
+    RegistryLock lk;
+    std::vector<u8> f = empty_hive();
+    u8 mark[24] = {};
+    std::memcpy(mark, kMark, 8);
+    if (getrandom(mark + 8, 16, 0) != 16) return st::ACCESS_DENIED;
+    std::memcpy(&f[kMarkAt], mark, sizeof mark);
+    char name[33];
+    for (int i = 0; i < 16; ++i) std::snprintf(name + 2 * i, 3, "%02x", mark[8 + i]);
+    const std::u16string path = std::u16string(kAppHives) + u"\\" + widen(name);
+    copy_keys(src, path);
+    if (ftruncate(fd, 0) != 0) return st::ACCESS_DENIED;
+    if (pwrite(fd, f.data(), f.size(), 0) != static_cast<ssize_t>(f.size())) return 0xC000007F;  // DISK_FULL
+    PN_INFO("[registry] saved key %s -> app hive %s", narrow(reg_path(src)).c_str(), name);
+    return st::SUCCESS;
+}
+
 bool reg_is_users(const RegNode& n) {
     if (!n.parent || !n.parent->parent || n.parent->parent->parent || upcase(n.parent->name) != u"USER") return false;
     const std::u16string name = upcase(n.name), own = upcase(g_user_sid);
