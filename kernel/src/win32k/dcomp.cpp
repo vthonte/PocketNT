@@ -892,6 +892,13 @@ bool Channel::draw() {
         if (!w) continue;
         i32 cx = w->client().width(), cy = w->client().height();
         if (cx <= 0 || cy <= 0 || cx > 8192 || cy > 8192) continue;
+        if (sheet.size() < size_t(cx) * size_t(cy)) sheet.resize(size_t(cx) * size_t(cy));
+        Canvas cv{sheet.data(), cx, cy, display_clock()};
+        visual(cv, *root, {}, float(cx), float(cy), {0, 0, float(cx), float(cy)}, 1, 0);
+        moves |= cv.moves;
+        const auto [before, first] = shown.try_emplace(hwnd);
+        // Do not let an empty sibling channel (e.g. an unsupported backdrop effect) wipe another channel's overlay.
+        if (cv.all.empty() && w->over_by && w->over_by != id) continue;
         bool all = w->over_w != cx || w->over_h != cy || !w->over;
         if (all) {
             if (w->over) shm_free(reinterpret_cast<u64>(w->over));
@@ -900,11 +907,6 @@ bool Channel::draw() {
             w->over_h = cy;
         }
         w->top()->overlays = true;
-        if (sheet.size() < size_t(cx) * size_t(cy)) sheet.resize(size_t(cx) * size_t(cy));
-        Canvas cv{sheet.data(), cx, cy, display_clock()};
-        visual(cv, *root, {}, float(cx), float(cy), {0, 0, float(cx), float(cy)}, 1, 0);
-        moves |= cv.moves;
-        const auto [before, first] = shown.try_emplace(hwnd);
         cv.part = all || first || w->over_by != id ? Rect{0, 0, cx, cy} : difference(before->second, cv.all);
         w->over_by = id;
         // Drawn aside first: only what is different from before goes to the screen.
