@@ -62,6 +62,11 @@ if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
   target_compile_options(pntsound PRIVATE -Wall -Wextra)
   target_link_options(pntsound PRIVATE -static-libstdc++)
   target_link_libraries(pntsound PRIVATE aaudio log)
+  # The process with the phone's camera (Camera2 NDK).
+  add_executable(pntcamera ../driver/camera_host/main.cpp)
+  target_compile_options(pntcamera PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_link_options(pntcamera PRIVATE -static-libstdc++)
+  target_link_libraries(pntcamera PRIVATE camera2ndk mediandk dl log)
   # That with a Mac's, for the Linux of its virtual machine (macos/build_guest.sh).
   add_executable(pntsound-mac ../driver/sound/main.cpp ../driver/sound/vsock.cpp)
   target_compile_options(pntsound-mac PRIVATE -Wall -Wextra)

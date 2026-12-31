@@ -18,7 +18,7 @@ constexpr u32 FILE_DELETE_ON_CLOSE = 0x1000;
 constexpr u32 FILE_OPEN_FOR_BACKUP_INTENT = 0x4000;
 constexpr u32 FILE_OPEN_REPARSE_POINT = 0x200000;
 
-enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, DevQuery, Pcw, ConDrv, Sound, Android, Mmcss, Redirector, Filters, Pad, Packets };
+enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, DevQuery, Pcw, ConDrv, Sound, Camera, Android, Mmcss, Redirector, Filters, Pad, Packets };
 
 struct Call;
 struct PipeInstance;

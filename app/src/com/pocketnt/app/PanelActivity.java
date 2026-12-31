@@ -1434,6 +1434,11 @@ abstract class PanelActivity extends Activity implements Link.Listener {
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 1);
     }
 
+    void askForCamera() {
+        if (!isDestroyed() && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, 4);
+    }
+
     // ---- Small view helpers ----
 
     protected void showLog() {

@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Asked for when a Windows program records for the first time. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Asked for when a Windows program opens a camera for the first time. -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- For the phone's storage as drive D:, if the user wants that. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
@@ -22,6 +24,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <application

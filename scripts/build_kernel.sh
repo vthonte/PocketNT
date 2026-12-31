@@ -18,4 +18,4 @@ cmake -S "$ROOT/kernel" -B "$OUT" -G Ninja \
   -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-29 \
   -DCMAKE_BUILD_TYPE="${BUILD_TYPE:-Release}" >/dev/null
 cmake --build "$OUT"
-echo "[kernel]" $(ls "$OUT"/pocketnt "$OUT"/pnt{gpu,vk,sound,setup} 2>/dev/null)
+echo "[kernel]" $(ls "$OUT"/pocketnt "$OUT"/pnt{gpu,vk,sound,camera,setup} 2>/dev/null)

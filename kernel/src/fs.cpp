@@ -231,7 +231,7 @@ bool entry_named(const std::string& dir, const std::string& name, std::vector<st
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
-    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntAndroid", u"FltMgr", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
+    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntCamera", u"PntAndroid", u"FltMgr", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
     for (auto* d : devs) {
         if (ieq(name, d)) {
             dev = d;
@@ -339,6 +339,11 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
     const bool windows_own = system && ieq(comps[2], u"pntsxs1.dll");
     if (windows_own) comps[2] = u"sxs.dll";
     const bool sxs = system && ieq(comps[2], u"sxs.dll");
+    // Same pattern for mf.dll: pntmf.dll (when generated via scripts/gen_mf_forwarders.py) intercepts
+    // video capture enumeration/source creation and passes everything else to pntmf1.dll (Windows' mf.dll).
+    const bool mf_real = system && ieq(comps[2], u"pntmf1.dll");
+    if (mf_real) comps[2] = u"mf.dll";
+    const bool mf = system && ieq(comps[2], u"mf.dll");
 
     // Let the host walk the whole path once when the spelling matches. On a miss
     // we still need to resolve case and distinguish a missing leaf from a missing parent.
@@ -408,6 +413,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
             redirect(cur.substr(0, cur.rfind('.')) + "64.dll");  // if there is one
     }
     if (sxs && !windows_own) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntsxs64.dll" : "pntsxs.dll"));
+    if (mf && !mf_real) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntmf64.dll" : "pntmf.dll"));
     // The Windows Update Agent ends the program that asks it if its other files are missing, as in a root made before 0.2.6:
     // there, there is no such agent, which programs take for an answer.
     struct stat agent;

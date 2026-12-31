@@ -1,0 +1,7 @@
+LIBRARY pntcamera.dll
+EXPORTS
+    MFEnumDeviceSources = PntMFEnumDeviceSources
+    MFCreateDeviceSource = PntMFCreateDeviceSource
+    MFCreateDeviceSourceActivate = PntMFCreateDeviceSourceActivate
+    DllCanUnloadNow = PntCameraCanUnloadNow
+    DllGetClassObject = PntCameraGetClassObject

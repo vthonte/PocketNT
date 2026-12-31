@@ -94,6 +94,9 @@ final class Link {
         /** A program records sound. */
         default void onRecording() { }
 
+        /** A program uses the camera. */
+        default void onCamera() { }
+
         /** A program needs the screen to stay on, as for a video, or no more. */
         default void onStayAwake(boolean on) { }
 
@@ -353,7 +356,8 @@ final class Link {
                 break;
             }
             case 'a':
-                listener.onRecording();
+                if (numbers(line)[0] == 2) listener.onCamera();
+                else listener.onRecording();
                 break;
             case 'y':
                 listener.onStayAwake(numbers(line)[0] != 0);

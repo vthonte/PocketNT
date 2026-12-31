@@ -13,6 +13,7 @@
 //                     n <count>                              visible top-level windows
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
 //                     a 1                                    a program records: the microphone is needed
+//                     a 2                                    a program uses the camera: camera permission is needed
 //                     y <0|1>                                whether a program needs the screen to stay on
 //                     s <verb> <path or address>             Android is to open or share a file
 //                     x <restart>                            the session has ended
@@ -55,6 +56,7 @@
 #include <mutex>
 #include <thread>
 
+#include "../../../driver/common/camera.hpp"
 #include "../../../driver/common/sound.hpp"
 #include "../boot.hpp"
 #include "../fs.hpp"
@@ -594,7 +596,8 @@ std::string escape(const std::u16string& s) {
     return out;
 }
 
-bool g_records = false;  // a program has recorded
+bool g_records = false;      // a program has recorded
+bool g_camera_perm = false;  // a program needs camera permission
 
 // Tells the desktop's display what else changed: the clipboard and the windows.
 struct Outside {
@@ -604,7 +607,7 @@ struct Outside {
     };
     u32 clip = 0, notify_seq = 0;
     i32 count = -1;
-    bool records = false, shell = false;
+    bool records = false, camera_perm = false, shell = false;
     std::map<u64, Known> windows;
     std::map<std::pair<u64, u32>, u32> trays;
     void look(std::vector<std::string>& out) {
@@ -645,6 +648,10 @@ struct Outside {
         if (g_records && !records) {
             records = true;
             out.push_back(numbers('a', {1}));
+        }
+        if (g_camera_perm && !camera_perm) {
+            camera_perm = true;
+            out.push_back(numbers('a', {2}));
         }
         Display& d = display();
         for (u32 i = 0; i < d.tray_count;) {
@@ -891,6 +898,59 @@ struct SoundProcess {
     }
 };
 
+struct CameraProcess {
+    camera::Shared* shared = nullptr;
+    pid_t pid = -1;
+    u64 started = 0;
+
+    bool playing() const { return pid > 0 && shared && shared->running.load(std::memory_order_acquire); }
+
+    void look(u64 now) {
+        if (!shared) {
+            void* p = mmap(nullptr, camera::kHeader, PROT_READ | PROT_WRITE, MAP_SHARED, kCameraFd, 0);
+            if (p == MAP_FAILED) return;
+            shared = static_cast<camera::Shared*>(p);
+        }
+        if (pid > 0 && kill(pid, 0) != 0) {
+            pid = -1;
+            shared->alive.store(0, std::memory_order_release);
+            shared->wanted.store(std::any_of(std::begin(shared->clients), std::end(shared->clients),
+                                             [](auto& c) { return c.pid.load(std::memory_order_acquire) && c.running.load(std::memory_order_acquire); }) ? 1 : 0,
+                                 std::memory_order_release);
+        }
+        if (!g_camera_perm && (shared->perm_needed.load(std::memory_order_acquire) || shared->wanted.load(std::memory_order_acquire))) g_camera_perm = true;
+        if (!g_camera_perm)
+            g_camera_perm = std::any_of(std::begin(shared->clients), std::end(shared->clients),
+                                        [](auto& c) { return c.pid.load(std::memory_order_acquire) && c.running.load(std::memory_order_acquire); });
+        if (pid > 0 || !shared->wanted.load(std::memory_order_acquire) || now - started < 500) return;
+        started = now;
+        char self[512];
+        ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+        if (n <= 0) return;
+        std::string dir(self, n);
+        dir.resize(dir.rfind('/') + 1);
+        std::string path;
+        for (const char* name : {"pntcamera", "libpntcamera.so"})
+            if (path.empty() && access((dir + name).c_str(), X_OK) == 0) path = dir + name;
+        if (path.empty()) {
+            logf("[camera] daemon binary not found next to %s", dir.c_str());
+            return;
+        }
+        pid = fork();
+        if (pid) {
+            logf("[camera] spawned %s (pid %d)", path.c_str(), pid);
+            return;
+        }
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        for (int s : {SIGCHLD, SIGPIPE}) signal(s, SIG_DFL);
+        int fd = fcntl(kCameraFd, F_DUPFD, 200);
+        dup2(fd, 3);
+        close_from(4);
+        execl(path.c_str(), "pntcamera", nullptr);
+        _exit(127);
+    }
+};
+
 // How often the time that programs read goes on. Each time wakes the phone's processor: every 4 ms only while there is
 // something to draw, as often as Windows does (64 times a second) while nothing happens, and less when nobody looks.
 constexpr u32 kTimeBusy = 4000, kTimeIdle = 15625, kTimeUnseen = 62500;
@@ -952,6 +1012,7 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
     int shaking[4] = {};  // what it was told of the motors of game controllers
     int awake = -1;  // what the desktop's display was told of the screen
     SoundProcess sounds;
+    CameraProcess cameras;
     ShmEvent* ev;
     {
         UserGuard g;
@@ -1088,7 +1149,7 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
         }
         if (!dirty.empty()) last_drawn = t;
         const bool asleep = !all.empty() && std::all_of(all.begin(), all.end(), [](auto& c) { return c->hidden.load(); }) && !sounds.playing() &&
-                            display().services == 3 && t - last_drawn >= 2000;
+                            !cameras.playing() && display().services == 3 && t - last_drawn >= 2000;
         g_time_step = asleep ? kTimeUnseen : t - last_drawn < 2000 ? kTimeBusy : kTimeIdle;
         if (t - last_reap >= (asleep ? 2000 : 500)) {
             last_reap = t;
@@ -1128,6 +1189,7 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
             }
         }
         sounds.look(t);
+        cameras.look(t);
         // Its process ends at once if the services it calls are not there yet.
         if (display().event_log == 1 && display().services == 3 && signalled(u"\\BaseNamedObjects\\SC_AutoStartComplete")) {
             display().event_log = 2;

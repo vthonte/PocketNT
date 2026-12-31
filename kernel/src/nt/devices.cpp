@@ -26,6 +26,7 @@
 #include "../win32k/gpu.hpp"
 #include "../win32k/session.hpp"
 #include "../win32k/window.hpp"
+#include "camera.hpp"
 #include "drivers.hpp"
 #include "nsi.hpp"
 #include "pad.hpp"
@@ -37,7 +38,8 @@ namespace {
 constexpr const char16_t *kComputer = u"{4d36e966-e325-11ce-bfc1-08002be10318}", *kProcessor = u"{50127dc3-0f36-415e-a6cc-4cb3be910b65}",
                          *kDisplay = u"{4d36e968-e325-11ce-bfc1-08002be10318}", *kDisk = u"{4d36e967-e325-11ce-bfc1-08002be10318}",
                          *kNet = u"{4d36e972-e325-11ce-bfc1-08002be10318}", *kMedia = u"{4d36e96c-e325-11ce-bfc1-08002be10318}",
-                         *kMonitor = u"{4d36e96e-e325-11ce-bfc1-08002be10318}";
+                         *kMonitor = u"{4d36e96e-e325-11ce-bfc1-08002be10318}",
+                         *kCameraClass = u"{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}";
 constexpr const char16_t *kRoot = u"HTREE\\ROOT\\0", *kControlSet = u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\";
 
 std::u16string number(size_t n) {
@@ -116,6 +118,8 @@ std::vector<ListedDevice> find_devices() {
         if (i.type == 6 || i.type == 71 || i.type == 243)
             add({u"NET", kNet, u"Net", interface_description(i), u"", u"PocketNT", upcase(widen(i.name)), i.index}).driver.push_back({u"NetCfgInstanceId", i.guid});
     add({u"MEDIA", kMedia, u"MEDIA", widen(host_name() + " audio")});
+    for (u32 i = 0; i < camera_count(); ++i)
+        add({u"CAMERA", kCameraClass, u"Camera", camera_name(i), camera_name(i), u"PocketNT", widen(std::to_string(i)), i + 1u});
     const u32 pads = pads_there();  // once: one that goes meanwhile leaves no half behind
     for (int k = 0; pads >> k / 2; ++k) {  // game controllers are two devices each
         if (!(pads >> k / 2 & 1)) continue;
@@ -266,7 +270,32 @@ constexpr Guid kInterfaceProps = {0x026e516e, 0x414bb814, 0x6d85cd83, 0x2248ef6f
 constexpr Guid kMonitorInterface = {0xe6f07b5f, 0x4a90ee97, 0xf53376b0, 0xa7eaf47b};  // e6f07b5f-ee97-4a90-b076-33f57bf4eaa7
 constexpr Guid kDisplayArrival = {0x1ca05180, 0x450aa699, 0x4fde0c9a, 0x89dd3dbe};  // 1ca05180-a699-450a-9a0c-de4fbe3ddd89
 constexpr Guid kDisplayAdapter = {0x5b45201d, 0x4f3bf2f2, 0xff30bb85, 0x9935951f};  // 5b45201d-f2f2-4f3b-85bb-30ff1f953599
+constexpr Guid kVideoCamera = {0xe5323777, 0x4f5bf976, 0x46b9559b, 0x446ec499};     // e5323777-f976-4f5b-9b55-b94699c46e44 (KSCATEGORY_VIDEO_CAMERA)
+constexpr Guid kVideoCapture = {0x65e8773d, 0x11d08f56, 0xa000b9a3, 0x963122c9};    // 65e8773d-8f56-11d0-a3b9-00a0c9223196 (KSCATEGORY_CAPTURE)
+constexpr Guid kVideoCategory = {0x6994ad05, 0x11d093ef, 0xa000cca3, 0x963122c9};   // 6994ad05-93ef-11d0-a3cc-00a0c9223196 (KSCATEGORY_VIDEO)
 constexpr Guid kName = {0xb725f130, 0x101a47ef, 0x6002f1a5, 0xaceb9e8c};  // b725f130-47ef-101a-a5f1-02608c9eebac
+
+const char16_t* camera_category_suffix(const Guid& cls) {
+    if (cls == kVideoCamera) return u"{e5323777-f976-4f5b-9b55-b94699c46e44}";
+    if (cls == kVideoCapture) return u"{65e8773d-8f56-11d0-a3b9-00a0c9223196}";
+    if (cls == kVideoCategory) return u"{6994ad05-93ef-11d0-a3cc-00a0c9223196}";
+    return nullptr;
+}
+
+bool match_camera_interface(const std::u16string& name, u32& out_idx, Guid& out_cls) {
+    const std::u16string up = upcase(name);
+    for (u32 i = 0; i < camera_count(); ++i) {
+        for (const Guid& cls : {kVideoCamera, kVideoCapture, kVideoCategory}) {
+            const std::u16string p = upcase(camera_interface_path(i, camera_category_suffix(cls)));
+            if (up == p || (p.size() > 4 && up == p.substr(4))) {
+                out_idx = i;
+                out_cls = cls;
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 std::u16string display_interface_path(const Guid& cls) {
     const char16_t* suffix = cls == kDisplayArrival ? u"#{1ca05180-a699-450a-9a0c-de4fbe3ddd89}"
@@ -444,7 +473,7 @@ std::vector<u8> monitor_edid() {
 }
 
 bool has_devices(const std::u16string& cls) {
-    for (const char16_t* c : {kComputer, kProcessor, kDisplay, kMonitor, kDisk, kNet, kMedia, +kPadClass, +kPadHidClass})
+    for (const char16_t* c : {kComputer, kProcessor, kDisplay, kMonitor, kDisk, kNet, kMedia, kCameraClass, +kPadClass, +kPadHidClass})
         if (upcase(cls) == upcase(c)) return true;
     return false;
 }
@@ -487,10 +516,16 @@ NTSTATUS cmapi_ioctl(u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& in
         for (const ListedDevice& d : *look_again())
             if (options & 0x80 ? upcase(d.cls) == filter : options & 1 ? upcase(d.id).starts_with(filter + u"\\") : !(options & 0x7E)) all.push_back(d.id);
         a = list(all);
-    } else if (code == 0x470807) {  // the interfaces of a class: the display, monitor, and controllers have any
+    } else if (code == 0x470807) {  // the interfaces of a class: the display, monitor, cameras, and controllers have any
         const Guid cls = f.guid();
         if (cls == kMonitorInterface) a = is_removed(kMonitorId) ? text(u"", kStrings) : list({monitor_path()});
         else if (const std::u16string disp_path = display_interface_path(cls); !disp_path.empty()) a = list({disp_path});
+        else if (const char16_t* cam_suffix = camera_category_suffix(cls)) {
+            std::vector<std::u16string> paths;
+            for (u32 i = 0; i < camera_count(); ++i)
+                if (!is_removed(camera_id(i))) paths.push_back(camera_interface_path(i, cam_suffix));
+            a = paths.empty() ? text(u"", kStrings) : list(paths);
+        }
         else a = text(pad_interfaces(reinterpret_cast<const u8*>(&cls)), kStrings);
     } else if (code == 0x47080B) {  // the names of all of a kind: options, kind, index
         const u32 kind = f.word(), index = f.word();
@@ -544,6 +579,19 @@ NTSTATUS cmapi_ioctl(u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& in
             else if (set == kInterfaceProps && pid == 3) a = value<u8>(kBoolean, 0xFF);  // it is on
             else if (set == kInterfaceProps && pid == 4) a = value(kGuid, kMonitorInterface);
             return answer(a);
+        }
+        if (!d && code == 0x470813) {
+            u32 cam_idx = 0;
+            Guid cam_cls{};
+            if (match_camera_interface(name, cam_idx, cam_cls) && !is_removed(camera_id(cam_idx))) {
+                const Guid set = f.guid();
+                const u32 pid = f.word();
+                if (set == kIdProps && pid == 256) a = text(camera_id(cam_idx));
+                else if (set == kInterfaceProps && pid == 3) a = value<u8>(kBoolean, 0xFF);
+                else if (set == kInterfaceProps && pid == 4) a = value(kGuid, cam_cls);
+                else if (set == kName && pid == 10) a = text(camera_name(cam_idx));
+                return answer(a);
+            }
         }
         if (!d && kind != kClass) return words({8, kNoDevice});
         if (!d && code != 0x470813 && code != 0x47081B && code != 0x470863) return st::INVALID_DEVICE_REQUEST;

@@ -37,6 +37,7 @@
 #include "pad.hpp"
 #include "pcw.hpp"
 #include "mmcss.hpp"
+#include "camera.hpp"
 #include "sound.hpp"
 #include "token.hpp"
 #include "../unaligned.hpp"
@@ -259,6 +260,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
         else if (d == u"MOUNTPOINTMANAGER") f = make_fd_file(-1, false, Device::Mount);
         else if (d == u"PNTSOUND") sound_open(*(f = make_fd_file(-1, false, Device::Sound)));
+        else if (d == u"PNTCAMERA") camera_open(*(f = make_fd_file(-1, false, Device::Camera)));
         else if (d.compare(0, 8, u"USB#VID_") == 0 || d.compare(0, 8, u"HID#VID_") == 0) {
             f = make_fd_file(-1, false, Device::Pad);
             if (!pad_open(rp.device, *f)) return st::OBJECT_NAME_NOT_FOUND;
@@ -1359,6 +1361,12 @@ NTSYS(NtDeviceIoControlFile) {
     if (f->dev == Device::Sound) {
         u64 info = 0;
         s = sound_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
+        complete_io(c, c.arg(1), c.arg(4), s, info);
+        return s;
+    }
+    if (f->dev == Device::Camera) {
+        u64 info = 0;
+        s = camera_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
         complete_io(c, c.arg(1), c.arg(4), s, info);
         return s;
     }

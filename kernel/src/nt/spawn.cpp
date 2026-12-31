@@ -359,6 +359,21 @@ NTSYS(NtCreateUserProcess) {
     if (pflags & 0x40) spec.protection = protection;  // PROCESS_CREATE_FLAGS_PROTECTED_PROCESS
     spec.image = image_nt.rfind(u"\\??\\", 0) == 0 ? image_nt.substr(4) : image_nt;
     spec.cmdline = ustr(pp, kCmdLine, normalized);
+    // PocketNT does not share DxgkSharedResource textures between processes, so keep Chromium's
+    // VideoCaptureService on CPU shared-memory frames instead of failing on GPU memory buffers.
+    if (spec.cmdline.find(u"--utility-sub-type=video_capture.mojom.VideoCaptureService") != std::u16string::npos) {
+        const std::u16string flag = u"--video-capture-use-gpu-memory-buffer";
+        if (size_t at = spec.cmdline.find(flag); at != std::u16string::npos) {
+            size_t end = at + flag.size();
+            if (at > 0 && spec.cmdline[at - 1] == u' ') --at;
+            spec.cmdline.erase(at, end - at);
+        }
+        const std::u16string disable_gmb = u"--disable-gpu-memory-buffer-video-frames";
+        if (spec.cmdline.find(disable_gmb) == std::u16string::npos) {
+            spec.cmdline += u" ";
+            spec.cmdline += disable_gmb;
+        }
+    }
     // On Linux desktops, redirect `explorer.exe /select,<path>` ("Show in Folder") to the host file manager
     // while leaving plain `explorer.exe` untouched so Windows File Explorer still works normally.
     if (win32k::on_desktop() && upcase(spec.image).ends_with(u"\\EXPLORER.EXE") && !spec.cmdline.empty()) {
