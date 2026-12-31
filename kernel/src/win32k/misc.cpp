@@ -1033,6 +1033,10 @@ NTSYS(NtUserCreateActivationObject) {
 }
 NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
 NTSYS(NtUserDisableThreadIme) { return 1; }
+NTSYS(NtIsOneCoreTransformMode) { return 0; }
+NTSYS(NtUserSetCoreWindow) { return window(c.arg(0)) ? 1 : 0; }
+NTSYS(NtUserSetWindowFeedbackSetting) { return 1; }
+NTSYS(NtUserEnableResizeLayoutSynchronization) { return 1; }
 NTSYS(NtUserGetWindowDisplayAffinity) {
     if (!window(c.arg(0)) || !c.arg(1)) return 0;
     *gp<u32>(c.arg(1)) = 0;  // WDA_NONE

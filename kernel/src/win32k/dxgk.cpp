@@ -1485,4 +1485,6 @@ std::vector<GpuProcessStats> gpu_stats_snapshot() {
     return out;
 }
 
+NTSYS(NtGdiDdDDISetContextInProcessSchedulingPriority) { return st::SUCCESS; }
+
 }  // namespace pn::win32k
