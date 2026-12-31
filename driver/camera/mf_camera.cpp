@@ -540,6 +540,11 @@ public:
         return S_OK;
     }
 
+    bool is_shutdown() {
+        std::lock_guard lk(mu_);
+        return shutdown_;
+    }
+
 private:
     void build_descriptor() {
         IMFMediaType* mt = nullptr;
@@ -617,6 +622,10 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         std::lock_guard lk(mu_);
+        if (source_ && source_->is_shutdown()) {
+            source_->Release();
+            source_ = nullptr;
+        }
         if (!source_) source_ = new CameraSource(index_, info_);
         return source_->QueryInterface(riid, out);
     }
