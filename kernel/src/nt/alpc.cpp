@@ -80,6 +80,12 @@ struct Port {
     u64 token = 0;         // and as whom
     bool dynamic = false;  // no: as whom each message is sent
     i32 accepted = 0;      // of a client port: 1 yes, -1 refused
+    struct Reserve {  // a message that can be sent even when there is no memory for one; once at a time
+        u32 handle = 0;
+        bool out = false;   // until its answer has been taken
+        bool gone = false;  // deleted meanwhile
+    };
+    svector<Reserve> reserves;
     enum StandIn : u8 { None, Csrss, Terminal, Logon } stand_in = None;  // who the kernel is here
 };
 
@@ -94,7 +100,9 @@ using Clock = std::chrono::steady_clock;
 namespace st2 {
 constexpr NTSTATUS PORT_CONNECTION_REFUSED = 0xC0000041, PORT_DISCONNECTED = 0xC0000037, PORT_CLOSED = 0xC0000700,
                    LPC_REPLY_MISMATCH = 0xC000022F, MESSAGE_NOT_FOUND = 0xC0000109, CONNECTION_INVALID = 0xC000023A,
-                   PORT_MESSAGE_TOO_LONG = 0xC000002F, REQUEST_CANCELED = 0xC0000703;
+                   PORT_MESSAGE_TOO_LONG = 0xC000002F, REQUEST_CANCELED = 0xC0000703, MESSAGE_RETRIEVED = 0x4000002E,
+                   MESSAGE_LOST = 0xC0000701, INVALID_MESSAGE = 0xC0000702, CONTEXT_MISMATCH = 0xC0000719,
+                   RESERVE_UNKNOWN = 0xC00002F0, RESERVE_IN_USE = 0xC0000708;
 }
 
 // PORT_MESSAGE
@@ -123,10 +131,12 @@ std::pair<u64, u64> message_client(u64 msg) {
 }
 
 constexpr u16 LPC_REQUEST = 1, LPC_REPLY = 2, LPC_DATAGRAM = 3, LPC_PORT_CLOSED = 5, LPC_CONNECTION_REQUEST = 10,
-              LPC_CONNECTION_REPLY = 11, LPC_CANCELED = 12, LPC_CONTINUATION_REQUIRED = 0x2000, LPC_KERNELMODE_MESSAGE = 0x8000;
+              LPC_CONNECTION_REPLY = 11, LPC_CANCELED = 12, LPC_CONTINUATION_REQUIRED = 0x2000, LPC_NO_IMPERSONATE = 0x4000,
+              LPC_KERNELMODE_MESSAGE = 0x8000;
 
 constexpr u32 ALPC_MSGFLG_RELEASE_MESSAGE = 0x10000, ALPC_MSGFLG_SYNC_REQUEST = 0x20000,
               ALPC_MSGFLG_WAIT_ALERTABLE = 0x200000;
+constexpr u32 RESERVE = 0x80000000;  // in a message's identity: what follows is not one, but one of the port's reserves
 constexpr u32 PORT_INDIRECT_HANDLES = 0x2000000;  // in ALPC_PORT_ATTRIBUTES.Flags
 constexpr u32 ALPC_SYNC_CONNECTION = 0x20000;
 
@@ -141,11 +151,15 @@ namespace ke {
 struct AlpcMessage {
     u32 id = 0;
     u16 type = 0;
+    u16 marks = 0;    // that its sender set, for who receives it
+    u32 reserve = 0;  // of its client's port, which it is
     bool to_server = false;
     bool final = false;      // no answer will come
     bool waited[2] = {};     // a thread waits for its return: [0] the client's, [1] the server's
     bool arrived = false;    // for that thread
     bool failed = false;     // the other side went
+    bool canceled = false;   // by NtAlpcCancelMessage
+    bool over = false;       // and nobody has it any more, but its sender still has to wake
     svector<u8> data;        // PORT_MESSAGE and what follows
     Port* client = nullptr;  // the conversation's client port; holds a reference
     u64 context[2] = {};     // each side's own MessageContext
@@ -188,12 +202,26 @@ void unref(Port* p) {
 }
 
 Port* queue_port(AlpcMessage* m) { return m->to_server ? m->client->connection : m->client; }
+bool queued(AlpcMessage* m) {  // nobody has taken it yet
+    Port* q = queue_port(m);
+    return q && std::find(q->queue.begin(), q->queue.end(), m) != q->queue.end();
+}
+
+void free_reserve(Port* p, u32 handle) {
+    for (auto it = p->reserves.begin(); it != p->reserves.end(); ++it)
+        if (it->handle == handle) {
+            it->out = false;
+            if (it->gone) p->reserves.erase(it);
+            return;
+        }
+}
 
 void destroy(AlpcMessage* m) {
+    if (m->reserve) free_reserve(m->client, m->reserve);
     // Who waited for the answer may give up before the other side took the question.
     if (Port* q = queue_port(m))
         if (auto at = std::find(q->queue.begin(), q->queue.end(), m); at != q->queue.end()) q->queue.erase(at);
-    alpc().messages.erase(m->id);
+    if (auto it = alpc().messages.find(m->id); it != alpc().messages.end() && it->second == m) alpc().messages.erase(it);
     unref(m->client);
     shm_delete(m);
 }
@@ -360,6 +388,39 @@ void give_back(AlpcMessage* m) {
     m->view = 0;
     m->attached.clear();
     deliver(m);
+}
+
+// A canceled message leaves the last one who has it. A thread that waits for its return looks at it first.
+void leave(AlpcMessage* m) {
+    if (m->waited[0] || m->waited[1]) m->over = true;
+    else destroy(m);
+}
+
+// What is left of a canceled message: who it is from, and that it was canceled.
+void mark_canceled(AlpcMessage* m) {
+    m->canceled = true;
+    m->final = true;
+    m->type = LPC_CANCELED;
+    m->marks = 0;
+    m->data.assign(pm::Size, 0);
+    m->data[pm::TotalLength] = pm::Size;
+    m->view = 0;
+    m->attached.clear();
+}
+
+// Tells the side that waits for a message's return that there will be none. The message itself stays where it is.
+void tell_canceled(const AlpcMessage* m) {
+    auto* n = shm_new<AlpcMessage>();
+    n->id = m->id;
+    n->client = m->client;
+    n->client->refs++;
+    n->to_server = !m->to_server;
+    for (int i = 0; i < 2; ++i) n->context[i] = m->context[i];
+    n->pid = m->pid;
+    n->tid = m->tid;
+    n->token = m->token;
+    mark_canceled(n);
+    deliver(n);
 }
 
 // Ends a connection: what waits for the other side fails.
@@ -619,7 +680,7 @@ void take(AlpcMessage* m, Incoming& in) {
     for (auto& a : m->attached) in.attached.push_back({std::string(a.handle.begin(), a.handle.end()), a.from, a.type});
     m->attached.clear();
     m->view = 0;
-    u16 type = m->type;
+    u16 type = m->type | m->marks;
     if (!m->final) type |= LPC_CONTINUATION_REQUIRED;
     std::memcpy(in.data.data() + pm::Type, &type, 2);
     std::memcpy(in.data.data() + pm::ClientId, &in.pid, 8);
@@ -628,7 +689,8 @@ void take(AlpcMessage* m, Incoming& in) {
     std::memset(in.data.data() + pm::MessageId + 4, 0, 4);
     std::memset(in.data.data() + pm::CallbackId, 0, 8);
     m->arrived = false;
-    if (m->final) destroy(m);
+    if (m->canceled) leave(m);
+    else if (m->final) destroy(m);
 }
 
 // Makes a handle here for an object that came with a message. Null if it could not be had.
@@ -757,7 +819,8 @@ NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id) {
     if (p->disconnected) return st2::PORT_DISCONNECTED;
     u32 id = message_id(send, short_message(flags));
     AlpcMessage* m = nullptr;
-    if (id) {
+    const bool reserved = id & RESERVE;
+    if (id && !reserved) {
         auto it = alpc().messages.find(id);
         if (it == alpc().messages.end() || (p->kind == Port::Client && it->second->client != p)) {
             {
@@ -768,15 +831,31 @@ NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id) {
             return side ? st2::PORT_DISCONNECTED : st2::LPC_REPLY_MISMATCH;  // the client is gone
         }
         m = it->second;
+        if (m->canceled) {
+            if (m->to_server == side && !queued(m)) leave(m);
+            wake_self();
+            return st2::REQUEST_CANCELED;
+        }
         m->type = flags & ALPC_MSGFLG_SYNC_REQUEST ? LPC_REQUEST : LPC_REPLY;
     } else {
         // A server that sends to its connection port writes to itself: it wakes one of its threads.
         Port* client = p->kind == Port::Server ? p->peer : p;
         if (!client) return st2::PORT_DISCONNECTED;
+        if (reserved) {
+            auto& all = client->reserves;
+            auto it = std::find_if(all.begin(), all.end(), [&](const Port::Reserve& r) { return r.handle == id; });
+            if (it == all.end()) return st2::RESERVE_UNKNOWN;
+            if (it->out) return st2::RESERVE_IN_USE;
+            it->out = true;
+        }
         m = new_message(client, !side);
+        if (reserved) m->reserve = id;
         m->type = flags & ALPC_MSGFLG_RELEASE_MESSAGE ? LPC_DATAGRAM : LPC_REQUEST;
     }
     put(m, o, side);
+    u16 sent;
+    std::memcpy(&sent, o.data.data() + pm::Type, 2);
+    m->marks = sent & LPC_NO_IMPERSONATE;
     m->to_server = !side;
     m->final = flags & ALPC_MSGFLG_RELEASE_MESSAGE;
     m->waited[side] = flags & ALPC_MSGFLG_SYNC_REQUEST;
@@ -853,8 +932,8 @@ NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id) {
                     (unsigned long long)(cp ? cp->pid : 0), m->data.size(), pname.c_str());
         }
     }
-    // What the program sent now has its identity.
-    message_id(send, short_message(flags)) = m->id;
+    // What the program sent now has its identity. One that names a reserve keeps that: rpcrt4 sends the same once more.
+    if (!reserved) message_id(send, short_message(flags)) = m->id;
     // Its context too: rpcrt4 cancels an asynchronous call by it, and waits until it is there.
     if (Attribute a = attribute(attrs, ATTR_CONTEXT); a && (*gp<u32>(attrs + 4) & ATTR_CONTEXT)) {
         a.word(0x10, 0);
@@ -1432,6 +1511,12 @@ NTSYS(NtAlpcSendWaitReceivePort) {
         AlpcMessage* m = nullptr;
         if (wait_id) {
             auto it = alpc().messages.find(wait_id);
+            if (it != alpc().messages.end() && it->second->canceled) {
+                it->second->waited[side] = false;
+                if (it->second->over || it->second->failed) destroy(it->second);
+                result = st2::MESSAGE_LOST;
+                return true;
+            }
             if (it == alpc().messages.end() || it->second->failed || (p->disconnected && !it->second->arrived)) {
                 if (it != alpc().messages.end()) destroy(it->second);
                 result = st2::PORT_DISCONNECTED;
@@ -1443,6 +1528,13 @@ NTSYS(NtAlpcSendWaitReceivePort) {
             if (p->queue.empty()) {
                 if (p->disconnected) {
                     result = st2::PORT_DISCONNECTED;
+                    return true;
+                }
+                // A port whose messages are announced at a completion port (or watched via WaitCompletionPacket,
+                // as CoreMessaging.dll does) has them fetched, and nobody waits here, whatever the timeout: another
+                // thread may have been faster.
+                if (po->completion || po->watched) {
+                    result = st::UNSUCCESSFUL;
                     return true;
                 }
                 return false;
@@ -1524,7 +1616,10 @@ NTSYS(NtAlpcSendWaitReceivePort) {
         if (wait_id && s != st::USER_APC) {  // gave up: the answer will be dropped
             std::lock_guard lk(wait_mutex());
             Guard g;
-            if (auto it = alpc().messages.find(wait_id); it != alpc().messages.end()) it->second->waited[side] = false;
+            if (auto it = alpc().messages.find(wait_id); it != alpc().messages.end()) {
+                it->second->waited[side] = false;
+                if (it->second->over) destroy(it->second);
+            }
         }
         return s;
     }
@@ -1602,29 +1697,44 @@ NTSYS(NtAlpcDisconnectPort) {
 }
 
 // NtAlpcCancelMessage(PortHandle, Flags, ALPC_CONTEXT_ATTR {PortContext, MessageContext, Sequence, MessageId, CallbackId})
+//
+// The message does not go: who has not looked yet finds it in the queue, empty and marked LPC_CANCELED. For one that has come here the
+// answer is STATUS_PENDING. Who works on it hears of it when it answers. The side that waits for its return hears at once, but
+// not if it is the one that cancels: that is for CANCEL_TELL.
 NTSYS(NtAlpcCancelMessage) {
+    constexpr u32 CANCEL_TRY = 1, CANCEL_TELL = 2, CANCEL_WOW64_CALL = 4, CANCEL_CHECK_CONTEXT = 8;
     NTSTATUS s;
     auto po = port_of(c.arg(0), s);
     if (!po || !po->port) return s;
+    const u32 flags = c.arg32(1);
+    if (flags & ~0xFu) return st::INVALID_PARAMETER;
+    const Attribute of{c.arg(2), true, (flags & CANCEL_WOW64_CALL) != 0};
+    const u32 id = of.word(0x14);
     std::lock_guard lk(wait_mutex());
     Guard g;
-    const u32 id = Attribute{c.arg(2), true, programs_own(c.arg(2))}.word(0x14);
+    if (!id) return st2::MESSAGE_NOT_FOUND;
     auto it = alpc().messages.find(id);
-    // The answer came first, and another thread has just taken it. Of what this can return, rpcrt4 goes on with the answer only
-    // for this status and for STATUS_PENDING; it ends the process, or frees the call twice, for the others.
-    if (it == alpc().messages.end()) {
-        PN_INFO("[alpc] message %x was answered before it was cancelled", id);
-        return id ? st2::REQUEST_CANCELED : st2::MESSAGE_NOT_FOUND;
-    }
+    if (it == alpc().messages.end() || of.word(0x18)) return st2::INVALID_MESSAGE;  // the other side is done with it
     AlpcMessage* m = it->second;
-    Port* q = queue_port(m);
-    if (q)
-        if (auto at = std::find(q->queue.begin(), q->queue.end(), m); at != q->queue.end()) q->queue.erase(at);
-    if (m->waited[0] || m->waited[1]) m->failed = true;
-    else destroy(m);
-    wake(po->port);
+    Port* p = po->port;
+    const int side = p->kind != Port::Client, sender = !m->to_server;
+    if (p != m->client && p != m->client->peer && p != m->client->connection) return st::ACCESS_DENIED;
+    if (m->canceled) return st2::REQUEST_CANCELED;
+    if ((flags & CANCEL_CHECK_CONTEXT) && of.wide(8) != m->context[side]) return st2::CONTEXT_MISMATCH;
+    const bool here = side == m->to_server, waits = queued(m);
+    if (m->arrived) return st::PENDING;  // a thread has it already, and only has to wake
+    if ((flags & CANCEL_TRY) && here == waits) return here ? st::PENDING : st2::MESSAGE_RETRIEVED;
+    trace("cancels at", p, m->id, m->type, m->data.size());
+    const bool due = !m->final;
+    mark_canceled(m);
+    if (m->waited[sender]) {
+        wake_reader(sender ? m->client->peer : m->client);
+        wake_reader(sender ? m->client->connection : nullptr);
+    } else if (due && (sender != side || (flags & CANCEL_TELL))) {
+        tell_canceled(m);
+    }
     wake_self();
-    return st::SUCCESS;
+    return here ? st::PENDING : waits ? st::SUCCESS : st2::MESSAGE_RETRIEVED;
 }
 
 // NtAlpcSetInformation(PortHandle, Class, Information, Length)
@@ -1885,13 +1995,51 @@ NTSYS(NtAlpcDeleteSectionView) {
     return st::SUCCESS;
 }
 
+// The conversation's port has the reserves of both its ends.
+Port* reserving_port(Port* p) { return p && p->kind == Port::Server ? p->peer : p; }
+
 // NtAlpcCreateResourceReserve(PortHandle, Flags, MessageSize, ResourceId)
+//
+// rpcrt4 tells the server by such a message that a call it waits for was canceled. Without it the calls that come after are never made.
 NTSYS(NtAlpcCreateResourceReserve) {
-    static std::atomic<u32> next{1};
-    if (c.arg(3)) put_word(c.arg(3), next++);
+    NTSTATUS s;
+    auto po = port_of(c.arg(0), s);
+    if (!po) return s;
+    const u64 size = c.arg(2);
+    if (c.arg32(1) || size < pm::Size) return st::INVALID_PARAMETER;
+    if (size > 0xFFFF) return st::BUFFER_OVERFLOW;
+    std::lock_guard lk(wait_mutex());
+    Guard g;
+    Port* p = reserving_port(po->port);
+    if (!p && po->port) return st2::PORT_DISCONNECTED;
+    u32 handle = RESERVE | 0x10;
+    if (p) {  // not one of the kernel's own, which take every message
+        for (const auto& r : p->reserves) handle = std::max(handle, r.handle + 1);
+        p->reserves.emplace_back().handle = handle;
+    }
+    if (c.arg(3)) put_word(c.arg(3), handle);
     return st::SUCCESS;
 }
-NTSYS(NtAlpcDeleteResourceReserve) { return st::SUCCESS; }
+
+// NtAlpcDeleteResourceReserve(PortHandle, Flags, ResourceId)
+NTSYS(NtAlpcDeleteResourceReserve) {
+    NTSTATUS s;
+    auto po = port_of(c.arg(0), s);
+    if (!po) return s;
+    const u32 handle = c.arg32(2);
+    if (!handle) return st::INVALID_PARAMETER;
+    std::lock_guard lk(wait_mutex());
+    Guard g;
+    if (Port* p = reserving_port(po->port))
+        for (auto it = p->reserves.begin(); it != p->reserves.end(); ++it)
+            if (it->handle == handle) {
+                if (it->gone) return st::DELETE_PENDING;
+                if (it->out) it->gone = true;
+                else p->reserves.erase(it);
+                return st::SUCCESS;
+            }
+    return st::INVALID_HANDLE;
+}
 
 // ---- the kernel as an RPC client -------------------------------------------------------------
 // The network store's driver tells the NSI service what changed by calling it, over local RPC. The
@@ -1950,9 +2098,9 @@ bool kernel_exchange(Port* p, u16 type, const std::vector<u8>& body, std::vector
             answer.assign(in.data.begin() + std::min<long>(pm::Size, static_cast<long>(in.data.size())), in.data.end());
             return p->accepted > 0;
         }
-        if (m->failed || Clock::now() > end) {
+        if (m->failed || m->canceled || Clock::now() > end) {
             m->waited[0] = false;
-            if (m->failed) destroy(m);
+            if (m->failed || m->over) destroy(m);
             return false;
         }
     }

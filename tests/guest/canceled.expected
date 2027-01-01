@@ -1,0 +1,39 @@
+a connection: 00000000
+nothing at a port that announces nothing: waits
+nothing at a client's port: c0000001
+
+type/length of what each finds afterwards: 1 a request, 2 an answer, 3 a datagram, 12 canceled
+nobody has looked, 0: 00000000, announced 0; client; server 12/0
+nobody has looked, 1: 00000000, announced 0; client; server 12/0
+nobody has looked, 2: 00000000, announced 1; client 12/0; server 12/0
+nobody has looked, 8: 00000000, announced 0; client; server 12/0
+answered, 0: 00000103, announced 1; client 12/0; server
+answered, 1: 00000103, announced 1; client 2/2; server
+answered, 2: 00000103, announced 1; client 12/0; server
+answered, 8: 00000103, announced 1; client 12/0; server
+the server works on it, 0: 4000002e, the answer c0000703, announced 0; client; server
+the server works on it, 1: 4000002e, the answer 00000000, announced 1; client 2/2; server
+the server works on it, 2: 4000002e, the answer c0000703, announced 1; client 12/0; server
+the server works on it, 8: 4000002e, the answer c0000703, announced 0; client; server
+the server cancels what it has not looked at, 0: 00000103, announced 1; client 12/0; server 12/0
+the server cancels what it has not looked at, 1: 00000103, announced 0; client; server 1/8
+the server cancels what it has not looked at, 2: 00000103, announced 1; client 12/0; server 12/0
+the server cancels what it works on, 0: 00000103, the answer c0000703, announced 1; client 12/0; server
+the server cancels what it works on, 1: 00000103, the answer c0000703, announced 1; client 12/0; server
+an answer that wants one, 0: 00000103, announced 1; client 12/0; server 12/0
+an answer that wants one, 1: 00000103, announced 1; client 2/2; server
+a datagram, 0: 00000000, announced 0; client; server 12/0
+a datagram, 2: 00000000, announced 0; client; server 12/0
+a thread waits in the call, nobody has looked, 0: 00000000, the thread gets c0000701, announced 0; client; server 12/0
+a thread waits in the call, the server works on it, 0: 4000002e, the thread gets c0000701, the answer c0000703, announced 0; client; server
+a thread waits in the call, the server works on it, 1: 4000002e, the thread waits, the answer 00000000, the thread gets 00000000, announced 0; client; server
+
+the answer was taken: c0000702
+twice: 00000000 c0000703
+another context: c0000719, no identity: c0000109, unknown flags: c000000d
+two reserves: 00000000 00000000, too small c000000d
+sent: 00000000, again c0000708, the other 00000000, type 6001, answered c0000708, and that taken 00000000
+canceled: 00000000 00000000, again c0000708, the server has seen it 00000000
+deleted: 00000000, sent c00002f0, twice c0000008; while it is out: 00000000, twice c0000056
+nothing is left at the client's port: c0000001
+[exit 0]
