@@ -122,3 +122,30 @@ All 3 open failures (`SystemSettings.exe` hang at `CoreMessaging.dll+0x49820`, `
   2. **Hang B (`CoreUI` `k=0` server port, e.g. `1a6cbacb...` / `f0af79ee...`):** after a `0x20` marker (`id=576c`/`56f4`) drains the queue to `q=0`, `sihost` pops IOCP packet(s) and re-enters `0x180072d30` with `q=0` (`arr=3`/`7`, unchanged since the marker drain).
 - **Diagnostic probe result (`ss103`/`ss104`, NOT committed):** returning `0xC0000001` after a 200ms empty-queue wait on `sihost`'s main thread unblocked both hangs (3 times in `ss104`): `SystemSettings.exe` connected to `sihost`'s CoreUI port and progressed past `NavigationServer_ClientViewCreator`, `id=58f4` sync call, `NavigationServer_WindowManager`, `NavigationServer_ClientSessionManager`, and `RotationManager` (still no rendered frame yet; `screen_ss104.bmp` is 1 color). `ShellAppRuntime.exe` subsequently hit `msctf.serverDefault1 not found` and looped sending `len=200/208` -> `len=148` to `CMR`.
 - **Note:** `ss104` ran with temporary probe edits in `kernel/src/nt/alpc.cpp` (and extra WCP logging in `kernel/src/nt/iocp.cpp` for `ss105`), intentionally left uncommitted so this branch stays clean of the experimental probe.
+
+## 10. Latest Progress (2027-01-01, `ss105`–`ss115`)
+- **Upstream sync & cherry-picks:**
+  - Cherry-picked 3 UniGetUI/DComp/IOCP fixes onto `test-settings-ui`: `2caf50ba` (avoid queuing IOCP/APC/event on synchronous `NT_ERROR` returns), `783e0685` (do not let an empty DComp channel overwrite another channel's overlay), and `fc557a3a` (DWM backdrop color behind `WS_EX_NOREDIRECTIONBITMAP` windows). Skipped `feat-mica-backdrop` (`608ce155`) for now.
+  - Merged `origin/main` (`fcddedbc`) into `test-settings-ui` as `036f1bf0`. Resolved conflicts in `host.cpp`, `scripts/build_driver.sh`, `fs.cpp`, and `token.cpp` (adopted upstream's `security_attributes()` while keeping our `logon_of()` fallback).
+  - Merged PR #1232 (`1e2bb9a0`, fixing canceled ALPC calls / empty receive on completion-port-backed ports) as `3b2387a9`, and added **`|| po->watched`** in `kernel/src/nt/alpc.cpp` so ports monitored via `NtAssociateWaitCompletionPacket` (like `CoreMessaging.dll`) also return `STATUS_UNSUCCESSFUL` (`0xC0000001`) immediately when empty. This replaces the earlier `cm_drain_empty` / `dbg_probe_cmr` workarounds completely.
+- **Verified in `ss114.log` (`3b2387a9`, PR #1232 + `po->watched`):**
+  - `UMgrLaunchShellInfrastructureHost: 0x00000000`
+  - `ActivateApplication: 0x00000000 pid=108928`
+  - `test_aam3.exe exit: 0x00000000`
+  - **`Settings` appears on the taskbar as the active item** in `screen_ss114.bmp` (no rendered window pixels yet; previous `[dcomp-ss]` runs reached `commit=1 roots=0`).
+  - Zero `0x80270233` (`ConnectToWindowManager`) timeouts and zero hangs/crashes.
+- **Major catch for next session:**
+  - `test_sihost6.cpp` was calling `TerminateProcess(pi_rt.hProcess, 0)` on `ShellAppRuntime.exe` 5s after `test_aam3.exe` exited, causing `OLECCF25B4C65BC2B2B76CAD4B1E8E5 not found` and triggering PocketNT to restart the desktop while `SystemSettings.exe` was still running!
+  - `test_sihost7.cpp` (replaces `Sleep(5000); TerminateProcess(...)` with `WaitForSingleObject(pi_rt.hProcess, 120000);`) was started in `ss115` (cancelled early to wrap up); first run printed `ActivateApplication: 0x80040900 pid=139360` — check if that was a one-off timing issue or needs retrying.
+- **Unimplemented syscalls seen in `SystemSettings.exe` (`ss114.log`):**
+  - `NtUserGetResizeDCompositionSynchronizationObject` (`0x1484`) — called twice on HWND `1001e`
+  - `NtUserGetCurrentDpiInfoForWindow` (`0x1436`) — called 3 times on `10002`/`1001e`
+  - `NtUserGetInputLocaleInfo` (`0x1453`), `NtUserLockCursor` (`0x14d0`), `NtUserSetInputServiceState` (`0x1566`), `NtCreateThreadStateChange` (`0xca`)
+  - `[win32k] SetWindowLong index -40 is not supported`
+- **Desktop shortcut note:** `Desktop\Settings.lnk` -> `run_settings.bat` currently exits `0x1` because the interactive desktop runs as User, not `--system` (`WTSQueryUserToken` fails). Proper launch needs `shell/logon.cpp` wiring (`SYSTEM`) + `ms-settings:` in `shell/files.cpp`.
+- **Stash:** `git stash@{0}` (`temp-dbg2`) still holds the old pre-PR-#1232 debug/workaround edits (safe to drop once no longer needed).
+- **Exact next steps:**
+  1. Re-run `test_sihost7.exe` with `[dcomp-ss]` logging to see what `SystemSettings.exe` commits to DirectComposition when `ShellAppRuntime.exe` stays alive (and verify why `ss115` returned `0x80040900` vs `ss114`'s `0x00000000`).
+  2. Investigate `NtUserGetResizeDCompositionSynchronizationObject` (`0x1484`) / `NtUserGetCurrentDpiInfoForWindow` (`0x1436`) / `SetWindowLong(-40)` if `SystemSettings.exe` stays at `roots=0`.
+  3. Wire `CoreMessagingRegistrar` + `UMgrLaunchShellInfrastructureHost` + `ShellAppRuntime.exe` into `shell/logon.cpp` and `ms-settings:` into `shell/files.cpp`.
+  4. Strip temporary debug logs and run `scripts/test_app.sh` + manual Start / File Explorer / Notepad checks before any release.
