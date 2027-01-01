@@ -84,9 +84,9 @@ int spawn_gpu(const std::vector<int>& fds);
 // Runs pntgpu --info, which asks the Vulkan driver what the phone's GPU is and writes it to
 // descriptor 1 before ending. `fds` are its descriptors 0, 1 and 2.
 int spawn_gpu_info(const std::vector<int>& fds);
-// Starts the Vulkan ICD daemon (pntvk) for Windows Vulkan programs.
+// Starts the program with the host's Vulkan (pntvk), for a Windows program that draws with Vulkan itself.
 bool vulkan_available();
-bool vulkan_offered();  // whether programs are told of it: only with POCKETNT_VULKAN=1, until it does all that it says
+bool vulkan_offered();  // whether programs are told of it: not with POCKETNT_VULKAN=0
 int spawn_vulkan(const std::vector<int>& fds);
 
 // ---- in a child ----

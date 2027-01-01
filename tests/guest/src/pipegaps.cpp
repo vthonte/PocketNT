@@ -48,4 +48,8 @@ int main() {
     for (int gone : {2, 3, 4, 40}) with(gone, true);
     with(5, false);
     ask("none left");
+    // A pipe of messages is waited for in the same way.
+    HANDLE m = CreateNamedPipeW(kName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 2, 64, 64, 0, nullptr);
+    ask("a pipe of messages");
+    CloseHandle(m);
 }

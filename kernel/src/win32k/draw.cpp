@@ -294,6 +294,11 @@ Painter::Painter(u32* pixels, i32 width, i32 height, const Rect& clip) {
     d.clips.push_back(clip);
 }
 
+u32 Painter::at(i32 x, i32 y) const {
+    const Rect r = offset(place(Rect{x, y, x + 1, y + 1}), -d.top_x, -d.top_y);
+    if (!d.surface || r.left < 0 || r.top < 0 || r.left >= d.surface->width || r.top >= d.surface->height) return 0;
+    return d.surface->row(r.top)[r.left] & 0xFFFFFF;
+}
 void Painter::fill(const Rect& r, u32 pixel) { win32k::fill(d, offset(place(r), -d.top_x, -d.top_y), pixel); }
 void Painter::fill(const Rect& r, u32 pixel, const Rect& clip) { fill(intersect(r, clip), pixel); }
 void Painter::text(const Rect& clip, i32 x, i32 y, const std::u16string& s, u32 pixel, bool bold) {
@@ -379,7 +384,7 @@ static std::shared_ptr<Bitmap> shrink(Bitmap& from, const Rect& part, i32 cx, i3
     out->width = cx;
     out->height = cy;
     out->bpp = 32;
-    out->pixels.resize(size_t(cx) * cy);
+    out->pixels = Pixels(size_t(cx) * cy);
     std::vector<u64> sum(size_t(cx) * 4);
     for (i32 y = 0; y < cy; ++y) {
         std::fill(sum.begin(), sum.end(), 0);
@@ -1022,7 +1027,7 @@ NTSYS(NtGdiCreateCompatibleBitmap) {
     if (w <= 0 || h <= 0) {
         w = h = 1;
     }
-    if (w > 16384 || h > 16384) return 0;
+    if (!bitmap_fits(w, h)) return 0;
     auto d = dc_of(c.arg(0));
     // Compatible with a DIB section is another one, which programs count on to get at the pixels.
     if (d && d->memory && d->surface && d->surface->dib_bits) {
@@ -1033,7 +1038,7 @@ NTSYS(NtGdiCreateCompatibleBitmap) {
     b->width = w;
     b->height = h;
     b->bpp = (d && d->memory && d->surface && d->surface->bpp == 1) ? 1 : 32;
-    b->pixels.assign(size_t(w) * h, 0);
+    b->pixels = Pixels(size_t(w) * h);
     return gdi_insert(b);
 }
 

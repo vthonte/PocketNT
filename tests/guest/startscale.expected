@@ -1,0 +1,7 @@
+at first: Start is open, a menu closed
+another size: Start is open, a menu closed
+another scale: Start is closed, a menu closed
+opened again: Start is open, a menu closed
+its menu: Start is open, a menu open
+another scale: Start is closed, a menu closed
+[exit 0]

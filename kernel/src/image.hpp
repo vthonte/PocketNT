@@ -32,7 +32,7 @@ struct ImageInfo {
     bool contains_code = false;
     u32 reloc_rva = 0, reloc_size = 0;
     u32 functions_rva = 0, functions_size = 0;  // the exception directory
-    u32 config_rva = 0, exports_rva = 0;  // the load configuration, the export directory
+    u32 config_rva = 0, exports_rva = 0, imports_rva = 0;  // the load configuration, the directories of exports and imports
     struct Sec {
         char name[9];
         u32 va, vsize, raw_off, raw_size, chars;
@@ -128,6 +128,7 @@ bool x86_allowed();
 constexpr u32 kWowTeb = 0x2000, kWowPeb = 0x1000;  // where the 32-bit ones are from the others
 extern u64 g_translator, g_translator_end;  // where xtajit64 is
 NTSTATUS read_image_info(int fd, ImageInfo& out);
+std::vector<std::u16string> image_imports(int fd, const ImageInfo& img);
 // Processes share the images of installed programs, by copies next to the root. tidy: throw away the outdated ones.
 void images_init(const std::string& root, bool tidy);
 // Maps an image section. base is in-out (0 = preferred base, then anywhere).

@@ -1,7 +1,9 @@
 #include "startup.hpp"
 #include <initguid.h>
+#include <knownfolders.h>
 #include <netlistmgr.h>
 #include <psapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <string>
 
@@ -35,6 +37,17 @@ static bool of_windows(const std::wstring &line) {
     return StrStrIW(line.c_str(), dir) || StrStrIW(line.c_str(), L"\\Microsoft\\Edge") || StrStrIW(line.c_str(), L"OneDrive");
 }
 
+static void run(wchar_t *line) {
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    // The desktop itself is silent about errors such as a missing DLL, and what it starts would be, too.
+    if (!CreateProcessW(nullptr, line, nullptr, nullptr, FALSE, CREATE_DEFAULT_ERROR_MODE, nullptr, nullptr, &si, &pi)) return;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    Sleep(500);
+}
+
 static void run_list(HKEY root, REGSAM view, const wchar_t *approved) {
     HKEY key;
     if (RegOpenKeyExW(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ | view, &key)) return;
@@ -48,16 +61,55 @@ static void run_list(HKEY root, REGSAM view, const wchar_t *approved) {
         if ((type != REG_SZ && type != REG_EXPAND_SZ) || !value[0]) continue;
         if (!ExpandEnvironmentStringsW(value, line, 4096) || of_windows(line) || turned_off(root, approved, name)) continue;
         if (!room()) break;
-        STARTUPINFOW si{};
-        si.cb = sizeof si;
-        PROCESS_INFORMATION pi;
-        // The desktop itself is silent about errors such as a missing DLL, and what it starts would be, too.
-        if (!CreateProcessW(nullptr, line, nullptr, nullptr, FALSE, CREATE_DEFAULT_ERROR_MODE, nullptr, nullptr, &si, &pi)) continue;
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        Sleep(500);
+        run(line);
     }
     RegCloseKey(key);
+}
+
+// The Startup folder of the Start menu, the user's or everybody's: mostly shortcuts.
+static void run_folder(const KNOWNFOLDERID &id, HKEY root) {
+    wchar_t *dir = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &dir))) {
+        WIN32_FIND_DATAW f;
+        HANDLE all = FindFirstFileW((std::wstring(dir) + L"\\*").c_str(), &f);
+        for (BOOL more = all != INVALID_HANDLE_VALUE; more; more = FindNextFileW(all, &f)) {
+            if (f.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) continue;
+            if (!lstrcmpiW(f.cFileName, L"desktop.ini") || turned_off(root, L"StartupFolder", f.cFileName)) continue;
+            if (!room()) break;
+            SHELLEXECUTEINFOW e{};
+            e.cbSize = sizeof e;
+            e.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+            const std::wstring file = std::wstring(dir) + L"\\" + f.cFileName;
+            e.lpFile = file.c_str();
+            e.lpDirectory = dir;
+            e.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&e);
+            Sleep(500);
+        }
+        if (all != INVALID_HANDLE_VALUE) FindClose(all);
+    }
+    CoTaskMemFree(dir);
+}
+
+// Screen readers and the like do not use those lists: the user's settings name what starts after signing in, and each is registered with its program.
+static void run_accessibility() {
+    static const wchar_t kAccess[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility";
+    wchar_t names[512];
+    DWORD size = sizeof names;
+    if (RegGetValueW(HKEY_CURRENT_USER, kAccess, L"Configuration", RRF_RT_REG_SZ, nullptr, names, &size)) return;
+    wchar_t *rest = nullptr;
+    for (wchar_t *name = wcstok_s(names, L", ", &rest); name; name = wcstok_s(nullptr, L", ", &rest)) {
+        const std::wstring key = std::wstring(kAccess) + L"\\ATs\\" + name;
+        wchar_t file[MAX_PATH], with[512] = L"";
+        size = sizeof file;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"StartExe", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, file, &size)) continue;
+        size = sizeof with;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"StartParams", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, with, &size)) with[0] = 0;
+        if (of_windows(file) || !room()) continue;  // Narrator, Magnifier: they want what is not here
+        PathUnquoteSpacesW(file);
+        std::wstring line = L"\"" + std::wstring(file) + L"\" " + with;
+        run(line.data());
+    }
 }
 
 // For its first second the network list service says "not connected", and programs that ask only once believe it. On Windows
@@ -80,6 +132,11 @@ void start() {
         run_list(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, L"Run");
         run_list(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, L"Run32");
         run_list(HKEY_CURRENT_USER, 0, L"Run");
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        run_folder(FOLDERID_CommonStartup, HKEY_LOCAL_MACHINE);
+        run_folder(FOLDERID_Startup, HKEY_CURRENT_USER);
+        CoUninitialize();
+        run_accessibility();
         return 0;
     }, nullptr, 0, nullptr);
     if (t) CloseHandle(t);

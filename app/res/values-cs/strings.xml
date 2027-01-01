@@ -142,6 +142,7 @@
     <string name="display_restart_about">Nové měřítko se projeví po restartování Windows.</string>
     <string name="bar_mouse">Myš</string>
     <string name="bar_capture">Myš a touchpad jen pro Windows</string>
+    <string name="bar_keys">Fyzická klávesnice jen pro Windows</string>
     <string name="capture_on">Gesta třemi a čtyřmi prsty na touchpadu a okraje obrazovky teď patří Windows. Ukazatel získáte zpět klepnutím na obrazovku nebo na tlačítko nabídky na hlavním panelu.</string>
     <string name="capture_off">Myš teď opět funguje i v Androidu.</string>
     <string name="bar_own_window">Ve vlastním okně</string>

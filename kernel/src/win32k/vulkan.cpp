@@ -1,22 +1,16 @@
-// Between a Windows Vulkan ICD (driver/vulkan) and the Android Vulkan daemon (pntvk):
-// spawns the daemon, maps the shared memfd command ring, multiplexes synchronous queries and
-// dma_buf/memory FD passing over SOCK_SEQPACKET, provides futex wake/wait synchronization, and
-// supports clean shutdown / daemon-loss recovery.
+// Between the Vulkan driver in a Windows process (driver/vulkan/guest.cpp) and the program with the host's Vulkan (host.cpp): starts
+// that, gives both the same memory, lets one sleep until the other has written there, maps memory of the GPU for the program, and
+// draws its windows. What they say to each other the kernel does not look at.
 #include "vulkan.hpp"
 
-#include <fcntl.h>
 #include <linux/futex.h>
 #include <linux/memfd.h>
 #include <poll.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
-#include <sys/time.h>
 #include <unistd.h>
 
-#include <atomic>
 #include <cerrno>
-#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <vector>
@@ -36,287 +30,121 @@ using namespace ::pntvk;
 
 namespace {
 
-// Serves in the order of arrival. A thread that waits for a fence asks again every few milliseconds, and a std::mutex could let it in
-// each time while the others stood still.
-class TurnLock {
-public:
-    void lock() {
-        const u32 mine = next_++;
-        for (u32 now; (now = serving_) != mine;) serving_.wait(now);
-    }
-    void unlock() {
-        ++serving_;
-        serving_.notify_all();
-    }
+std::mutex g_lock;
+int g_socket = -1;
+Header* g_header = nullptr;  // stays once it is there: the program's threads read it
 
-private:
-    std::atomic<u32> next_{0}, serving_{0};
-};
+Channel& channel(u32 i) { return reinterpret_cast<Channel*>(reinterpret_cast<u8*>(g_header) + kHeaderBytes)[i]; }
 
-TurnLock g_vk_mu;
-int g_vk_sock = -1;
-Header* g_vk_header = nullptr;
-u64 g_vk_ring_at = 0;
-
-void wake_all_locked(volatile u32* word) {
-    if (word) syscall(SYS_futex, word, FUTEX_WAKE, INT32_MAX, nullptr, nullptr, 0);
-}
-
-void mark_lost_locked() {
-    if (g_vk_header) {
-        __atomic_store_n(&g_vk_header->lost, 1u, __ATOMIC_RELEASE);
-        wake_all_locked(&g_vk_header->ready);
-        wake_all_locked(&g_vk_header->completed);
-        wake_all_locked(&g_vk_header->sleeping);
-    }
-    if (g_vk_sock >= 0) {
-        ::close(g_vk_sock);
-        g_vk_sock = -1;
-    }
-}
-
-bool wait_vk_word(volatile u32* word, u32 seen, u32 ms) {
+// Until *word is not `seen`. False: it still is, after `ms`.
+bool wait_word(volatile u32* word, u32 seen, u64 ms) {
     timespec until;
     clock_gettime(CLOCK_MONOTONIC, &until);
-    until.tv_sec += ms / 1000;
+    until.tv_sec += time_t(ms / 1000);
     until.tv_nsec += long(ms % 1000) * 1000000;
-    if (until.tv_nsec >= 1000000000) {
-        until.tv_nsec -= 1000000000;
-        ++until.tv_sec;
-    }
-    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) == seen) {
-        long r = syscall(SYS_futex, word, FUTEX_WAIT_BITSET, seen, &until, nullptr, FUTEX_BITSET_MATCH_ANY);
-        if (r < 0 && errno == ETIMEDOUT) return __atomic_load_n(word, __ATOMIC_ACQUIRE) != seen;
-    }
+    if (until.tv_nsec >= 1000000000) until.tv_nsec -= 1000000000, ++until.tv_sec;
+    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) == seen)
+        if (syscall(SYS_futex, word, FUTEX_WAIT_BITSET, seen, &until, nullptr, FUTEX_BITSET_MATCH_ANY) < 0 && errno == ETIMEDOUT)
+            return __atomic_load_n(word, __ATOMIC_ACQUIRE) != seen;
     return true;
 }
 
-bool sock_dead(int fd) {
-    if (fd < 0) return true;
-    pollfd p{fd, 0, 0};
-    return poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL));
+bool ended() {
+    pollfd p{g_socket, 0, 0};
+    return g_socket < 0 || (poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL)));
 }
 
-NTSTATUS vk_connect(Escape& e) {
-    std::lock_guard lk(g_vk_mu);
-    if (g_vk_header && (__atomic_load_n(&g_vk_header->lost, __ATOMIC_ACQUIRE) || sock_dead(g_vk_sock))) {
-        mark_lost_locked();
-        g_vk_header = nullptr;
-        g_vk_ring_at = 0;
-    }
-    if (!g_vk_header) {
+NTSTATUS connect(Escape& e) {
+    std::lock_guard lk(g_lock);
+    if (!g_header) {
         if (!vulkan_available()) return st::NOT_SUPPORTED;
-        int mem = static_cast<int>(syscall(SYS_memfd_create, "pntvk", MFD_CLOEXEC));
-        if (mem < 0 || ftruncate(mem, kHeaderBytes + kRingSize) != 0) {
+        const int mem = static_cast<int>(syscall(SYS_memfd_create, "pntvk", MFD_CLOEXEC));
+        if (mem < 0 || ftruncate(mem, kSharedBytes) != 0) {
             if (mem >= 0) ::close(mem);
             return st::NO_MEMORY;
         }
         u64 base = 0;
-        NTSTATUS s = AddressSpace::get().map_view(base, kHeaderBytes + kRingSize, MEM_MAPPED, PAGE_READWRITE, mem, 0, true, nullptr);
-        if (!nt_success(s)) {
-            ::close(mem);
-            return s;
-        }
+        const NTSTATUS s = AddressSpace::get().map_view(base, kSharedBytes, MEM_MAPPED, PAGE_READWRITE, mem, 0, true, nullptr);
         int sv[2];
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+        if (!nt_success(s) || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
             ::close(mem);
-            return st::INSUFFICIENT_RESOURCES;
+            return nt_success(s) ? st::INSUFFICIENT_RESOURCES : s;
         }
-        const timeval patience{10, 0};  // a daemon that hangs is one that is lost
-        setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
-        int pid = spawn_vulkan({sv[1], mem, log_fd()});
+        const int pid = spawn_vulkan({sv[1], mem, log_fd()});
         ::close(sv[1]);
         ::close(mem);
-        if (pid < 0) {
-            ::close(sv[0]);
-            return st::UNSUCCESSFUL;
+        g_header = reinterpret_cast<Header*>(base);
+        g_socket = sv[0];
+        if (pid < 0) g_header->lost = 1;
+        else PN_INFO("[vulkan] started, process %d", pid);
+        if (pid >= 0 && (!wait_word(&g_header->ready, 0, 10000) || g_header->version != kProtocolVersion)) {
+            logf("[vulkan] the host's program does not answer");
+            g_header->lost = 1;
         }
-        PN_INFO("[vulkan] daemon started, process %d", pid);
-        g_vk_sock = sv[0];
-        g_vk_ring_at = base;
-        g_vk_header = reinterpret_cast<Header*>(base);
     }
-    if (!wait_vk_word(&g_vk_header->ready, 0, 5000) || __atomic_load_n(&g_vk_header->lost, __ATOMIC_ACQUIRE)) {
-        logf("[vulkan] daemon did not start");
-        mark_lost_locked();
-        return st::UNSUCCESSFUL;
-    }
-    if (g_vk_header->version != kProtocolVersion) {
-        logf("[vulkan] daemon speaks version %u, not %u", g_vk_header->version, kProtocolVersion);
-        mark_lost_locked();
-        return st::NOT_SUPPORTED;
-    }
-    e.a = g_vk_header->version;
-    e.b = g_vk_header->api_version;
-    e.p = g_vk_ring_at;
+    if (g_header->lost) return st::UNSUCCESSFUL;
+    e.p = reinterpret_cast<u64>(g_header);
     return st::SUCCESS;
 }
 
-NTSTATUS vk_query_info(Escape& e) {
-    std::lock_guard lk(g_vk_mu);
-    if (!g_vk_header) return st::INVALID_PARAMETER;
-    if (sock_dead(g_vk_sock)) mark_lost_locked();
-    e.a = g_vk_header->version;
-    e.b = g_vk_header->api_version;
-    e.p = g_vk_header->lost ? 0 : g_vk_ring_at;
-    return g_vk_header->lost ? st::UNSUCCESSFUL : st::SUCCESS;
-}
-
-NTSTATUS vk_map_memory_fd(Escape& e) {
-    std::lock_guard lk(g_vk_mu);
+NTSTATUS map(Escape& e) {
+    std::lock_guard lk(g_lock);
     const u64 size = e.p;
-    if (g_vk_sock < 0 || !size || size > kMaxMemoryMapBytes || (size & 0xFFFull) != 0) return st::INVALID_PARAMETER;
-    ControlHeader req{ControlKind::MapMemoryFd, e.a, 0, e.b, size};
-    if (send(g_vk_sock, &req, sizeof req, MSG_NOSIGNAL) != sizeof req) {
-        mark_lost_locked();
-        return st::UNSUCCESSFUL;
-    }
+    if (ended() || !size || size > kMaxMapBytes || (size & 0xFFF)) return st::INVALID_PARAMETER;
+    const MapRequest ask{size, e.a, 0};
     u32 id = 0;
     std::vector<int> fds;
-    if (recv_fds(g_vk_sock, &id, sizeof id, fds) != sizeof id || !id || fds.size() != 1) {
+    if (send(g_socket, &ask, sizeof ask, MSG_NOSIGNAL) != sizeof ask || recv_fds(g_socket, &id, sizeof id, fds) != sizeof id || !id || fds.size() != 1) {
         for (int fd : fds) ::close(fd);
-        if (sock_dead(g_vk_sock)) mark_lost_locked();
         return st::NO_MEMORY;
     }
     u64 base = 0;
-    NTSTATUS s = AddressSpace::get().map_view(base, size, MEM_MAPPED, PAGE_READWRITE, fds[0], 0, true, nullptr);
+    const NTSTATUS s = AddressSpace::get().map_view(base, size, MEM_MAPPED, PAGE_READWRITE, fds[0], 0, true, nullptr);
     ::close(fds[0]);
     if (!nt_success(s)) return s;
-    e.b = id;
     e.p = base;
     gpu_stats_add_memory(current_pid(), size, 0, size);
     return st::SUCCESS;
 }
 
-NTSTATUS vk_query(Escape& e) {
-    if (!e.p) return st::INVALID_PARAMETER;
-    auto* qb = gp<QueryBuffer>(e.p);
-    if (qb->in_size > kMaxQueryBytes || qb->out_size > kMaxQueryBytes) return st::BUFFER_OVERFLOW;
-    if (qb->in_size && !qb->in_ptr) return st::INVALID_PARAMETER;
-    if (qb->out_size && !qb->out_ptr) return st::INVALID_PARAMETER;
-
-    std::lock_guard lk(g_vk_mu);
-    if (g_vk_sock < 0 || sock_dead(g_vk_sock)) {
-        mark_lost_locked();
-        return st::UNSUCCESSFUL;
-    }
-
-    std::vector<u8> send_buf(sizeof(ControlHeader) + qb->in_size);
-    ControlHeader hdr{ControlKind::Query, qb->op, qb->in_size, e.a, 0};
-    std::memcpy(send_buf.data(), &hdr, sizeof(hdr));
-    if (qb->in_size) std::memcpy(send_buf.data() + sizeof(hdr), gp<const void>(qb->in_ptr), qb->in_size);
-
-    if (send(g_vk_sock, send_buf.data(), send_buf.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(send_buf.size())) {
-        mark_lost_locked();
-        return st::UNSUCCESSFUL;
-    }
-
-    std::vector<u8> recv_buf(sizeof(ControlReply) + qb->out_size);
-    ssize_t got = -1;
-    do {
-        got = recv(g_vk_sock, recv_buf.data(), recv_buf.size(), 0);
-    } while (got < 0 && errno == EINTR);
-    if (got < static_cast<ssize_t>(sizeof(ControlReply))) {
-        mark_lost_locked();
-        return st::UNSUCCESSFUL;
-    }
-
-    ControlReply reply{};
-    std::memcpy(&reply, recv_buf.data(), sizeof(reply));
-    if (reply.status < 0) {
-        qb->bytes_written = 0;
-        return st::UNSUCCESSFUL;
-    }
-    const u32 avail = static_cast<u32>(got - static_cast<ssize_t>(sizeof(ControlReply)));
-    if (reply.size > avail || reply.size > qb->out_size) {
-        qb->bytes_written = 0;
-        return st::BUFFER_OVERFLOW;
-    }
-    if (reply.size) std::memcpy(gp<void>(qb->out_ptr), recv_buf.data() + sizeof(ControlReply), reply.size);
-    qb->bytes_written = reply.size;
-    return st::SUCCESS;
-}
-
-NTSTATUS vk_present(Escape& e) {
-    if (!e.p) return st::INVALID_PARAMETER;
-    const auto* pw = gp<PresentWindow>(e.p);
-    if (!pw->hwnd || !pw->pixels || !pw->width || !pw->height || pw->pitch < pw->width * 4u)
-        return st::INVALID_PARAMETER;
-    const bool rgba = (pw->format == 37u || pw->format == 43u);  // VK_FORMAT_R8G8B8A8_UNORM / _SRGB
+NTSTATUS present(const PresentWindow& pw) {
+    if (!pw.hwnd || !pw.pixels || !pw.width || !pw.height || pw.pitch < pw.width * 4u) return st::INVALID_PARAMETER;
     UserGuard lock;
-    Window* w = window(pw->hwnd);
+    Window* w = window(pw.hwnd);
     if (!w) return st::INVALID_PARAMETER;
     const Rect to{0, 0, w->client().width(), w->client().height()};
-    const Rect from{0, 0, static_cast<i32>(pw->width), static_cast<i32>(pw->height)};
-    if (to.empty() || from.empty()) return st::SUCCESS;
+    const Rect from{0, 0, static_cast<i32>(pw.width), static_cast<i32>(pw.height)};
+    if (to.empty()) return st::SUCCESS;
     auto b = std::make_shared<Bitmap>();
-    b->width = static_cast<i32>(pw->width);
-    b->height = static_cast<i32>(pw->height);
-    b->dib_bits = pw->pixels;
-    b->dib_stride = static_cast<i32>(pw->pitch);
-    u64 h = window_dc(w, false);
-    if (auto d = dc_get(h)) put_frame(*d, to, *b, from, rgba);
+    b->width = from.right;
+    b->height = from.bottom;
+    b->dib_bits = pw.pixels;
+    b->dib_stride = static_cast<i32>(pw.pitch);
+    const u64 h = window_dc(w, false);
+    if (auto d = dc_get(h)) put_frame(*d, to, *b, from, pw.rgba != 0);
     release_dc(h);
     return st::SUCCESS;
 }
 
 }  // namespace
 
-void vulkan_shutdown() {
-    std::lock_guard lk(g_vk_mu);
-    mark_lost_locked();
-    g_vk_header = nullptr;
-    g_vk_ring_at = 0;
-}
-
 NTSTATUS vulkan_escape(Escape& e) {
-    if (e.op == Escape::Connect) return vk_connect(e);
-    if (e.op == Escape::Disconnect) {
-        vulkan_shutdown();
-        return st::SUCCESS;
-    }
-    if (e.op == Escape::QueryInfo) return vk_query_info(e);
-    // Its memory stays when another thread disconnects, so what is read here once is good to the end.
-    Header* header;
-    {
-        std::lock_guard lk(g_vk_mu);
-        header = g_vk_header;
-    }
-    if (!header) return st::INVALID_PARAMETER;
+    if (e.op == Escape::Connect) return connect(e);
+    if (!g_header) return st::INVALID_PARAMETER;
     switch (e.op) {
-    case Escape::MapMemoryFd: return vk_map_memory_fd(e);
-    case Escape::Query: return vk_query(e);
-    case Escape::Present: return vk_present(e);
+    case Escape::Map: return map(e);
+    case Escape::Present: return e.p ? present(*gp<PresentWindow>(e.p)) : st::INVALID_PARAMETER;
     case Escape::Wake:
-        syscall(SYS_futex, &header->sleeping, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+        if (e.a >= kChannels) return st::INVALID_PARAMETER;
+        syscall(SYS_futex, &channel(e.a).asked, FUTEX_WAKE, 1, nullptr, nullptr, 0);
         return st::SUCCESS;
-    case Escape::Wait: {
-        __atomic_fetch_add(&header->waiting, 1, __ATOMIC_SEQ_CST);
-        NTSTATUS s = st::SUCCESS;
-        for (;;) {
-            u32 seen = __atomic_load_n(&header->completed, __ATOMIC_ACQUIRE);
-            if (__atomic_load_n(&header->lost, __ATOMIC_ACQUIRE)) {
-                s = st::UNSUCCESSFUL;
-                break;
-            }
-            if (static_cast<i32>(seen - e.a) >= 0) break;
-            if (!wait_vk_word(&header->completed, seen, e.b)) {
-                std::lock_guard lk(g_vk_mu);
-                if (header != g_vk_header || sock_dead(g_vk_sock)) {
-                    logf("[vulkan] daemon has ended");
-                    if (header == g_vk_header) mark_lost_locked();
-                    s = st::UNSUCCESSFUL;
-                    break;
-                }
-                s = st::TIMEOUT;
-                break;
-            }
-        }
-        __atomic_fetch_sub(&header->waiting, 1, __ATOMIC_SEQ_CST);
-        return s;
-    }
-    default:
-        return st::INVALID_PARAMETER;
+    case Escape::Wait:
+        if (e.a >= kChannels) return st::INVALID_PARAMETER;
+        if (wait_word(&channel(e.a).answered, e.b, std::min<u64>(e.p, 10000))) return st::SUCCESS;
+        if (std::lock_guard lk(g_lock); !ended()) return st::TIMEOUT;
+        if (!__atomic_exchange_n(&g_header->lost, 1u, __ATOMIC_ACQ_REL)) logf("[vulkan] the host's program has ended");
+        return st::UNSUCCESSFUL;
+    default: return st::INVALID_PARAMETER;
     }
 }
 

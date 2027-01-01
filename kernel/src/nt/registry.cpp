@@ -562,14 +562,15 @@ static NTSTATUS load_key(u64 target, u64 source, u32 flags, u32 access, u64 hand
     return st::SUCCESS;
 }
 
-// The person stays logged on, so their registry stays.
+// The person stays logged on, so their registry stays. Program hives (\REGISTRY\A\<id>) keep their changes in the journal
+// and hold no open backing file once loaded, so unloading them succeeds while preserving the journaled state for reload.
 static NTSTATUS unload_key(u64 target) {
     std::u16string path;
     NTSTATUS s = object_path(target, path);
     if (!nt_success(s)) return s;
     RegistryLock lk;
     std::shared_ptr<RegNode> n;
-    return nt_success(reg_open(path, false, n)) && n && reg_is_users(*n) ? st::SUCCESS : st::ACCESS_DENIED;
+    return nt_success(reg_open(path, false, n)) && n && (reg_is_users(*n) || reg_is_app_hive(*n)) ? st::SUCCESS : st::ACCESS_DENIED;
 }
 
 NTSYS(NtLoadKey) { return load_key(c.arg(0), c.arg(1), 0, 0, 0); }

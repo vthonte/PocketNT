@@ -7,4 +7,5 @@ moved: 0, answer 42
 another: 0, answer 100002
 Windows' own: 0, its desktop 0
 not for others: 1
+unloaded: 00000000 00000000, again 0, answer 100002
 [exit 0]

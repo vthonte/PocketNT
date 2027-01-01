@@ -1,6 +1,8 @@
 #include "oldlinux.hpp"
 
+#ifdef __ANDROID__
 #include <android/api-level.h>
+#endif
 #include <dirent.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -24,6 +26,9 @@ bool pretend_old_linux() {
 void* map_at(u64 at, u64 size, int prot, int flags, int fd, u64 offset) {
     if (!pretend_old_linux()) flags |= MAP_FIXED_NOREPLACE;
     void* p = mmap(reinterpret_cast<void*>(at), size, prot, flags, fd, static_cast<off_t>(offset));
+    // HarmonyOS' kernel, which is not Linux, can say that it has no such call. Without the flag the place is a wish, which it may fulfill.
+    if (p == MAP_FAILED && (errno == ENOSYS || errno == EOPNOTSUPP) && flags & MAP_FIXED_NOREPLACE)
+        p = mmap(reinterpret_cast<void*>(at), size, prot, flags & ~MAP_FIXED_NOREPLACE, fd, static_cast<off_t>(offset));
     if (p == MAP_FAILED || reinterpret_cast<u64>(p) == at) return p;
     munmap(p, size);
     errno = EEXIST;
@@ -45,8 +50,13 @@ void close_from(int lowest, int keep, int keep_end) {
 }
 
 long copy_range(int from, long long* in, int to, long long* out, u64 size) {
-    static const bool known = !pretend_old_linux() && android_get_device_api_level() >= 34;
-    if (!known) {
+    // if unknown (old Linux versions)
+    if (
+        pretend_old_linux()
+#ifdef __ANDROID__
+        || android_get_device_api_level() < 34
+#endif
+    ) {
         errno = ENOSYS;
         return -1;
     }

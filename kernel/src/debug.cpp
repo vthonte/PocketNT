@@ -13,6 +13,7 @@
 #ifdef __aarch64__
 #include <sys/mman.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -110,6 +111,14 @@ void debug_image_mapped(const std::string& path, u64 base) {
         __builtin___clear_cache(gp<char>(at), gp<char>(at + 4));
     }
     if (!results || ("," + std::string(results) + ",").find("," + name + ",") == std::string::npos) return;
+    static const char* range_env = std::getenv("POCKETNT_HRRANGE");
+    static const bool has_range = range_env && *range_env;
+    static const u32 range_start = has_range ? static_cast<u32>(std::strtoul(range_env, nullptr, 16)) : 0;
+    static const u32 range_end = [] {
+        if (!has_range) return 0u;
+        const char* dash = std::strchr(range_env, '-');
+        return dash ? static_cast<u32>(std::strtoul(dash + 1, nullptr, 16)) : 0u;
+    }();
     auto* keep = new std::string(name);
     u32 pe = *gp<u32>(base + 0x3C);
     u16 count = *gp<u16>(base + pe + 6), opt = *gp<u16>(base + pe + 20);
@@ -119,26 +128,37 @@ void debug_image_mapped(const std::string& path, u64 base) {
         u64 h = base + pe + 24 + opt + 40u * i;
         u32 size = *gp<u32>(h + 8), rva = *gp<u32>(h + 12), flags = *gp<u32>(h + 36);
         if (!(flags & 0x20000000)) continue;
-        u64 at = base + rva, end = at + ((size + 4095) & ~4095u);
-        if (!own_pages(at, end - at)) continue;
+        u64 sec_lo = base + rva, sec_end = sec_lo + size;
+        u64 lo = sec_lo, hi = sec_lo + ((size + 4095) & ~4095u);
+        if (has_range) {
+            u64 rlo = base + (range_start & ~4095u);
+            u64 rhi = base + ((static_cast<u64>(range_end) + 4095u) & ~4095ull);
+            lo = std::max(lo, rlo);
+            hi = std::min(hi, rhi);
+            if (lo >= hi) continue;
+        }
+        if (!own_pages(lo, hi - lo)) continue;
         // Constants among the code can look like such an instruction: leave alone what is loaded.
         std::unordered_set<u64> data;
-        for (u64 p = at; p + 4 <= at + size; p += 4) {
+        for (u64 p = sec_lo; p + 4 <= sec_end; p += 4) {
             u32 insn = *gp<u32>(p);
             if ((insn & 0x3B000000) != 0x18000000) continue;  // ldr (literal)
             u64 t = p + static_cast<i64>(static_cast<i32>(insn << 8) >> 13) * 4;
             for (u64 k = 0; k < 16; k += 4) data.insert(t + k);
         }
-        for (u64 p = at; p + 4 <= at + size; p += 4) {
+        u64 patch_end = std::min(hi, sec_end);
+        for (u64 p = lo; p + 4 <= patch_end; p += 4) {
+            u32 prva = static_cast<u32>(p - base);
+            if (has_range && (prva < range_start || prva >= range_end)) continue;
             if (data.count(p)) continue;
             u32 insn = *gp<u32>(p);
             if ((insn & 0xFEF80000) != 0x36F80000 || g_sites.count(p)) continue;  // tbz/tbnz wN, #31
-            g_sites[p] = Site{insn, static_cast<u32>(p - base), keep, false};
+            g_sites[p] = Site{insn, prva, keep, false};
             *gp<u32>(p) = kBrk;
             ++n;
         }
-        mprotect(gp<void>(at), end - at, PROT_READ | PROT_EXEC);
-        __builtin___clear_cache(gp<char>(at), gp<char>(end));
+        mprotect(gp<void>(lo), hi - lo, PROT_READ | PROT_EXEC);
+        __builtin___clear_cache(gp<char>(lo), gp<char>(hi));
     }
     logf("[trace] %zu result checks in %s", n, name.c_str());
 }
@@ -209,7 +229,7 @@ bool debug_breakpoint(ucontext_t* uc) {
     u32 rt = s.insn & 31;
     u32 v = rt == 31 ? 0 : static_cast<u32>(m.regs[rt]);
     bool negative = v >> 31, on_set = s.insn & 0x01000000;
-    if (negative && (v >> 28 == 8 || v >> 28 == 0xC))
+    if (negative && (v >> 28 == 8 || v >> 28 == 0xC || v >> 28 == 0xD))
         logf("[trace] %d %s+%x: %08x", gettid(), s.module->c_str(), s.rva, v);
     if (negative == on_set) m.pc += static_cast<i64>(static_cast<i32>(s.insn << 13) >> 18) * 4;
     else m.pc += 4;
@@ -226,6 +246,7 @@ bool debug_breakpoint(ucontext_t* uc) {
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include "cpu.hpp"
 #include "debug.hpp"

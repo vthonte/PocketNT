@@ -1015,6 +1015,10 @@ void wait_for_message(Queue& q, u64 max_ms, u64 after) {
     if (q.wake) return;
     u64 ms = timer_wait(q, max_ms, after);
     if (!ms) return;
+    if (std::exchange(q.arranges, false)) {  // see resize_screen
+        display().not_before = 0;
+        display().ev.notify_all();
+    }
     u32 seen = q.ev.seq.load();
     u32 depth = user_unlock_all();
     q.ev.wait(seen, ms);

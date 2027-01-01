@@ -29,8 +29,7 @@ target_compile_options(pntgpu PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-m
 target_link_options(pntgpu PRIVATE -static-libgcc -static-libstdc++ -s)
 target_link_libraries(pntgpu PRIVATE vulkan pthread)
 # The same for Windows programs that draw with Vulkan themselves (driver/vulkan).
-add_executable(pntvk ../../driver/vulkan/main.cpp ../../driver/vulkan/triangle.cpp ../../driver/vulkan/server_dispatch.cpp
-    ../../driver/vulkan/daemon_loop.cpp ../../driver/vulkan/icd_client.cpp)
+add_executable(pntvk ../../driver/vulkan/host.cpp ../../driver/vulkan/host_loader.cpp)
 target_include_directories(pntvk BEFORE PRIVATE ${VULKAN})
 target_compile_options(pntvk PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
 target_link_options(pntvk PRIVATE -static-libgcc -static-libstdc++ -s)

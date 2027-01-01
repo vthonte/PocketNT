@@ -1,0 +1,8 @@
+in the middle: 0, the limit is there 1, below 104 104 104 4, and on: 0, what was there 1
+5000 bytes from the end: 0
+4000 bytes from the end: 0
+3000 bytes from the end: c00000fd
+2000 bytes from the end: c00000fd
+_resetstkoflw 1, then calls 150 deep: 0
+in the stack of another thread: 80000001
+[exit 0]

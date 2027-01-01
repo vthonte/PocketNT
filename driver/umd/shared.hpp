@@ -30,6 +30,7 @@ struct Surface {  // of a resource that is shown: a copy the kernel can read
     UINT allocation = 0;
     u32 pitch = 0;
     u32 serial = 0;  // the submission that has the frame written there
+    gpu::DirectFrame* direct = nullptr;  // behind the memory
 };
 
 inline void copy_rows(u8* to, u32 to_row, u32 to_slice, const u8* from, u32 from_row, u32 from_slice, u32 bytes, u32 rows, u32 slices) {

@@ -22,9 +22,14 @@ struct Token : Object {
     bool bare = false;     // of the privileges only SeChangeNotify is left
     u8 trust = 0;          // integrity: 0 the account's own (high, or system), 1 medium, 2 low, 3 untrusted
     u32 logon = 0;    // whose groups it has: a record of its logon, 0 for the account's usual ones
+    std::u16string package;         // full package name, empty for an unpackaged program
+    std::u16string package_app_id;  // Application Id from AppxManifest.xml, defaults to "App"
+    std::u16string package_family;  // package family name (Name_PublisherId)
     u64 id = 0;
 };
 
+std::u16string package_name(const std::u16string& path);
+void set_token_package(Token& token, const std::u16string& path);
 std::shared_ptr<Token> make_token(u64 state);
 // The parts that travel to another process, as one number.
 u64 token_state(Object* token);

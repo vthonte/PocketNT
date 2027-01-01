@@ -24,6 +24,9 @@ public:
         static constexpr Field kCompare[] = {{0, 0, 8}, {8, 8, 4}, {0x10, 0xC, 4}, {0x18, 0x10, 4}, {0x20, 0x14, 4}, {0x28, 0x18, 4}, {0x30, 0x1C, 4}};
         static constexpr Field kCopy[] = {{0, 0, 4}, {8, 4, 4}, {0x10, 8, 4}};
         static constexpr Field kChild[] = {{0, 0, 4}, {8, 4, 4}, {0x10, 8, 4}, {0x18, 0xC, 0x14}, {0x30, 0x20, 4}};
+        static constexpr Field kBar[] = {{0, 0, 4}, {8, 4, 4}, {0x10, 8, 4}};
+        static constexpr Field kBarItem[] = {{0, 0, 0x14}, {0x18, 0x14, 4}, {0x20, 0x18, 4}, {0x28, 0x1C, 0x10}, {0x38, 0x2C, 4},
+                                             {0x40, 0x30, 4}, {0x48, 0x34, 4}, {0x50, 0x38, 4}, {0x58, 0x3C, 0x38}};
         auto use = [&](const Field* f, size_t n, u32 size, bool back) {
             narrow_ = heap_alloc(size);
             for (size_t i = 0; i < n; ++i) std::memcpy(gp<void>(narrow_ + f[i].to), gp<void>(lp + f[i].from), f[i].size);
@@ -38,6 +41,8 @@ public:
         case 0x2C: use(kMeasure, std::size(kMeasure), 0x18, true); break;
         case 0x2D: use(kDelete, std::size(kDelete), 0x14, false); break;
         case 0x39: use(kCompare, std::size(kCompare), 0x20, false); break;
+        case 0x91: use(kBar, std::size(kBar), 0xC, false); break;  // the two of menu_bar_by_program
+        case 0x92: use(kBarItem, std::size(kBarItem), 0x74, false); break;
         case 0x220: use(kChild, std::size(kChild), 0x24, false); break;  // WM_MDICREATE
         case 0x4A: use(kCopy, std::size(kCopy), 0xC, false); break;
         }

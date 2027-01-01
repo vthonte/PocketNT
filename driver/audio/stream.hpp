@@ -19,24 +19,28 @@ struct Format {
     void encode(const sound::Frame* from, UINT32 frames, BYTE* to) const;
 };
 
-// Changes the rate, by a cubic through the four frames around each.
+// Changes the rate, by a sinc with a window. What the lower of the two rates cannot hold is filtered out: it would come back as
+// other tones, as loud as it was.
 class Resampler {
 public:
-    void set(double from, double to) { step_ = from / to, same_ = from == to, reset(); }
-    void change(double from, double to) { step_ = from / to, same_ = false; }  // while it runs
-    void reset() { at_ = 1, last_.assign(3, sound::Frame{}); }
+    void set(double from, double to);
+    void change(double from, double to);  // while it runs
+    void reset();
     void run(const sound::Frame* in, size_t n, std::vector<sound::Frame>& out);  // appends
 
 private:
-    double step_ = 1, at_ = 1;
+    void shape(double cutoff);
+    double step_ = 1, at_ = 0, cutoff_ = 0;
     bool same_ = true;
+    size_t reach_ = 0;                // frames on each side of a place that count for it
+    std::vector<float> table_;        // kPhases + 1 rows of 2 * reach_ weights: for the places between two frames
     std::vector<sound::Frame> last_;  // the end of what came before
 };
 
 class Stream {
 public:
     ~Stream() { close(); }
-    bool open(bool recording, const Format& format);
+    bool open(bool recording, const Format& format, bool loopback = false);
     void close();
     bool is_open() const { return device_ != INVALID_HANDLE_VALUE; }
     const Format& format() const { return format_; }
@@ -53,6 +57,7 @@ public:
     UINT64 written() const { return written_; }
     UINT64 played();                              // of these, how many the phone has taken
     UINT32 latency();                             // and how many of those are not heard yet
+    UINT32 cushion() { return status().cushion; }  // in the device's frames
 
     // Recording.
     UINT32 recorded();                            // frames there to be read
@@ -76,4 +81,4 @@ private:
     UINT64 rate_written_ = 0, rate_device_ = 0;
 };
 
-sound::Master master(const sound::Request* change = nullptr);  // the volume of everything
+sound::Master master(bool recording, sound::Request change = {});  // the volume of everything that plays, or of the microphone

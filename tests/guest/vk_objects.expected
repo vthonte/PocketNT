@@ -8,7 +8,6 @@ its size is enough: 1
 memory: 0
 bound: 0
 view: 0
-no shader is refused: 1
 fence, signaled: 0
 fence: 0
 status: 0
@@ -23,6 +22,5 @@ semaphore: 0
 pool: 0
 pool reset: 0
 idle: 0
-a fence that is gone: 1
 device again: 0
 [exit 0]

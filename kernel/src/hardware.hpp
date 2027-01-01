@@ -25,7 +25,6 @@ struct HostCpuCache {
 };
 
 struct HostCpuInfo {
-    std::string soc_manufacturer, soc_model;
     std::string name;          // ProcessorNameString, e.g. "Samsung Exynos 1280"
     std::string vendor;        // VendorIdentifier
     std::string identifier;    // "ARMv8 (64-bit) Family 8 Model ... Revision ..."

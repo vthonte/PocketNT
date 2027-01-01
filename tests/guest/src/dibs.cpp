@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <commctrl.h>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -84,6 +85,30 @@ int main() {
         UINT n = GetDIBColorTable(mem, 0, 256, t);
         printf("    %u colours, %s\n", n, !memcmp(t, i.colors, n * 4) ? "the same" : "others");
         SelectObject(mem, old);
+    }
+    // One column of 128 large pictures, as an image list has it, of every kind there is.
+    {
+        BITMAPINFOHEADER i = {sizeof i, 144, 144 * 128, 1, 32, BI_RGB};
+        void* bits = nullptr;
+        HDC screen = GetDC(nullptr);
+        HBITMAP tall[4] = {CreateBitmap(144, 144 * 128, 1, 1, nullptr), CreateCompatibleBitmap(screen, 144, 144 * 128),
+                           CreateDIBSection(mem, reinterpret_cast<BITMAPINFO*>(&i), DIB_RGB_COLORS, &bits, nullptr, 0),
+                           CreateDIBitmap(screen, &i, 0, nullptr, nullptr, 0)};
+        for (HBITMAP b : tall) {
+            HGDIOBJ old = SelectObject(mem, b);
+            PatBlt(mem, 0, 0, 144, 144 * 128, BLACKNESS);
+            SetPixel(mem, 143, 144 * 128 - 1, RGB(255, 255, 255));
+            HDC to = CreateCompatibleDC(mem);
+            HBITMAP small = CreateCompatibleBitmap(screen, 144, 144);
+            HGDIOBJ old2 = SelectObject(to, small);
+            BitBlt(to, 0, 0, 144, 144, mem, 0, 144 * 127, SRCCOPY);
+            printf("tall: %s, its last pixel %06lx, the one before %06lx\n", b ? "made" : "none", GetPixel(to, 143, 143), GetPixel(to, 142, 143));
+            SelectObject(to, old2), DeleteDC(to), DeleteObject(small), SelectObject(mem, old), DeleteObject(b);
+        }
+        ReleaseDC(nullptr, screen);
+        HIMAGELIST list = ImageList_Create(144, 144, ILC_COLOR32 | ILC_MASK, 128, 1);
+        printf("a list of 144: %s\n", list ? "made" : "none");
+        ImageList_Destroy(list);
     }
     DeleteFileW(name);
 }

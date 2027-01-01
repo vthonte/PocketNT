@@ -8,4 +8,5 @@ only one that is busy: waited 0 (121), a client 0 (231)
 only one that is busy: waited 0 (121), a client 0 (231)
 5 gone, the first too: waited 1 (0), a client 1 (0)
 none left: waited 0 (2), a client 0 (2)
+a pipe of messages: waited 1 (0), a client 1 (0)
 [exit 0]

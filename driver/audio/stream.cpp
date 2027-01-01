@@ -28,6 +28,9 @@ bool Format::parse(const WAVEFORMATEX* f) {
     return channels >= 1 && channels <= 16 && f->nBlockAlign == align && rate >= 1000 && rate <= 768000;
 }
 
+// From this on, in times full scale, a value is no sound to Windows, whatever the volume.
+constexpr float kAbsurd = 128;
+
 static float sample(const BYTE* p, WORD bits, bool real) {
     switch (bits) {
         case 8: return (p[0] - 128) / 128.0f;
@@ -98,29 +101,88 @@ void Format::encode(const Frame* from, UINT32 frames, BYTE* p) const {
     }
 }
 
+constexpr int kPhases = 128;
+
+// The weights for a filter that lets pass what is below `cutoff`, a part of the highest that the incoming rate can hold.
+void Resampler::shape(double cutoff) {
+    if (fabs(cutoff - cutoff_) < 0.01 * cutoff) return;  // a player that keeps to its clock changes the rate all the time
+    constexpr double kCrossings = 24, kBeta = 8, kPi = 3.14159265358979323846;  // Kaiser's window: 80 dB
+    auto bessel = [](double x) {
+        double sum = 1, term = 1;
+        for (int k = 1; term > sum * 1e-12; ++k) term *= x * x / (4.0 * k * k), sum += term;
+        return sum;
+    };
+    cutoff_ = cutoff;
+    const size_t before = reach_;
+    reach_ = static_cast<size_t>(ceil(kCrossings / cutoff));
+    table_.assign((kPhases + 1) * 2 * reach_, 0);
+    for (int p = 0; p <= kPhases; ++p) {
+        float* row = &table_[p * 2 * reach_];
+        double sum = 0;
+        for (size_t k = 0; k < 2 * reach_; ++k) {
+            double x = double(k) - double(reach_ - 1) - double(p) / kPhases, w = x / double(reach_);
+            double sinc = x == 0 ? cutoff : sin(kPi * cutoff * x) / (kPi * x);
+            row[k] = static_cast<float>(fabs(w) < 1 ? sinc * bessel(kBeta * sqrt(1 - w * w)) : 0);
+            sum += row[k];
+        }
+        for (size_t k = 0; k < 2 * reach_; ++k) row[k] = static_cast<float>(row[k] / sum);
+    }
+    // The place stays the same one, with more or fewer frames before it.
+    if (reach_ > before) {
+        last_.insert(last_.begin(), reach_ - before, Frame{});
+        at_ += double(reach_ - before);
+    } else {
+        const size_t gone = std::min(last_.size(), before - reach_);
+        last_.erase(last_.begin(), last_.begin() + static_cast<ptrdiff_t>(gone));
+        at_ -= double(gone);
+    }
+}
+
+void Resampler::set(double from, double to) {
+    same_ = from == to;
+    step_ = from / to;
+    shape(0.92 * std::min(1.0, to / from));
+    reset();
+}
+
+void Resampler::change(double from, double to) {
+    same_ = false;
+    step_ = from / to;
+    shape(0.92 * std::min(1.0, to / from));
+}
+
+void Resampler::reset() {
+    at_ = double(reach_);
+    last_.assign(reach_, Frame{});
+}
+
 void Resampler::run(const Frame* in, size_t n, std::vector<Frame>& out) {
-    if (same_) {
+    // The frames are those left over, then `in`; at_ counts from the first of them, and has reach_ before it.
+    last_.insert(last_.end(), in, in + n);
+    if (same_) {  // the end is kept for a change of the rate
         out.insert(out.end(), in, in + n);
+        last_.erase(last_.begin(), last_.end() - static_cast<ptrdiff_t>(reach_));
         return;
     }
-    // The frames are those left over, then `in`; at_ counts from the first of them.
-    const size_t before = last_.size();
-    auto get = [&](size_t i) -> const Frame& { return i < before ? last_[i] : in[i - before]; };
-    auto cubic = [](float a, float b, float c, float d, float t) {
-        return b + 0.5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
-    };
-    while (at_ + 2 < double(before + n)) {
-        size_t i = static_cast<size_t>(at_);
-        float t = static_cast<float>(at_ - double(i));
-        const Frame &a = get(i - 1), &b = get(i), &c = get(i + 1), &d = get(i + 2);
-        out.push_back({cubic(a.left, b.left, c.left, d.left, t), cubic(a.right, b.right, c.right, d.right, t)});
+    while (at_ + double(reach_) < double(last_.size())) {
+        const size_t i = static_cast<size_t>(at_);
+        const float phase = static_cast<float>((at_ - double(i)) * kPhases);
+        const int p = std::min(static_cast<int>(phase), kPhases - 1);  // just before the next frame it is rounded up to that
+        const float t = phase - static_cast<float>(p);
+        const float *a = &table_[p * 2 * reach_], *b = a + 2 * reach_;
+        const Frame* f = &last_[i + 1 - reach_];
+        Frame sum{};
+        for (size_t k = 0; k < 2 * reach_; ++k) {
+            const float w = a[k] + t * (b[k] - a[k]);
+            sum.left += f[k].left * w;
+            sum.right += f[k].right * w;
+        }
+        out.push_back(sum);
         at_ += step_;
     }
-    size_t keep = std::min(before + n, static_cast<size_t>(at_) - 1);
-    std::vector<Frame> rest;
-    for (size_t i = keep; i < before + n; ++i) rest.push_back(get(i));
-    last_.swap(rest);
-    at_ -= double(keep);
+    const size_t gone = std::min(last_.size(), static_cast<size_t>(at_) - reach_);
+    last_.erase(last_.begin(), last_.begin() + static_cast<ptrdiff_t>(gone));
+    at_ -= double(gone);
 }
 
 bool Stream::control(uint32_t code, const sound::Request* r, void* out, DWORD out_len, DWORD* done) {
@@ -135,18 +197,19 @@ static HANDLE open_device() {
     return CreateFileW(L"\\\\.\\PntSound", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
 }
 
-bool Stream::open(bool recording, const Format& format) {
+bool Stream::open(bool recording, const Format& format, bool loopback) {
     close();
     device_ = open_device();
     if (device_ == INVALID_HANDLE_VALUE) return false;
-    sound::Request r{recording ? 1ull : 0ull, 0, {}};
+    const bool capture = recording || loopback;
+    sound::Request r{loopback ? 2ull : recording ? 1ull : 0ull, 0, {}};
     if (!control(sound::kOpen, &r)) {
         close();
         return false;
     }
-    recording_ = recording;
+    recording_ = capture;
     format_ = format;
-    if (recording) resampler_.set(sound::kRate, format.rate);
+    if (capture) resampler_.set(sound::kRate, format.rate);
     else resampler_.set(format.rate, sound::kRate);
     written_ = taken_ = rate_written_ = rate_device_ = 0;
     rate_ = format.rate;
@@ -194,12 +257,34 @@ void Stream::write(const BYTE* data, UINT32 frames) {
     AcquireSRWLockExclusive(&lock_);
     decoded_.assign(frames, Frame{});
     if (data) format_.decode(data, frames, decoded_.data());
+    // As in Windows, 10 ms of a stream are silent if a value in them is absurd. LINE hands over such in some of its calls until they are
+    // answered; cut to what a speaker can play, it is the loudest noise there is.
+    auto absurd = [](const Frame& f) { return !(fabsf(f.left) < kAbsurd && fabsf(f.right) < kAbsurd); };  // or not a number
+    const size_t period = format_.rate / 100;
+    for (size_t at = 0; at < frames; at += period) {
+        const auto from = decoded_.begin() + at, to = from + std::min<size_t>(period, frames - at);
+        if (std::any_of(from, to, absurd)) std::fill(from, to, Frame{});
+    }
     ready_.clear();
     resampler_.run(decoded_.data(), frames, ready_);
-    DWORD n;
-    DeviceIoControl(device_, sound::kWrite, ready_.data(), static_cast<DWORD>(ready_.size() * sizeof(Frame)), nullptr, 0, &n, nullptr);
+    size_t off = 0;
+    const size_t total = ready_.size();
+    for (int tries = 0; off < total && tries < 200; ++tries) {
+        DWORD n = 0;
+        const DWORD want = static_cast<DWORD>((total - off) * sizeof(Frame));
+        if (!DeviceIoControl(device_, sound::kWrite, ready_.data() + off, want, nullptr, 0, &n, nullptr)) break;
+        if (n) {
+            off += n / sizeof(Frame);
+            continue;
+        }
+        if (!status().running) break;
+        ReleaseSRWLockExclusive(&lock_);
+        wait();
+        AcquireSRWLockExclusive(&lock_);
+    }
     ready_.clear();
-    written_ += frames;
+    if (off == total) written_ += frames;
+    else if (total) written_ += static_cast<UINT64>(frames) * off / total;
     ReleaseSRWLockExclusive(&lock_);
 }
 
@@ -242,11 +327,11 @@ void Stream::wait() {
     if (!control(sound::kWait, &r, &s, sizeof s)) Sleep(10);
 }
 
-sound::Master master(const sound::Request* change) {
+sound::Master master(bool recording, sound::Request change) {
     static HANDLE device = open_device();
-    static const sound::Request none{};
+    if (recording) change.value |= 4;
     sound::Master m{1, 0, {}};
     DWORD n;
-    DeviceIoControl(device, sound::kMaster, const_cast<sound::Request*>(change ? change : &none), sizeof none, &m, sizeof m, &n, nullptr);
+    DeviceIoControl(device, sound::kMaster, &change, sizeof change, &m, sizeof m, &n, nullptr);
     return m;
 }

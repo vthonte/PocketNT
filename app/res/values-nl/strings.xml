@@ -142,6 +142,7 @@
     <string name="display_restart_about">De nieuwe schaal wordt toegepast zodra Windows opnieuw is gestart.</string>
     <string name="bar_mouse">Muis</string>
     <string name="bar_capture">Muis en touchpad alleen voor Windows</string>
+    <string name="bar_keys">Fysiek toetsenbord alleen voor Windows</string>
     <string name="capture_on">Gebaren met drie en vier vingers op de touchpad en de randen van het scherm zijn nu voor Windows. Tik op het scherm of op de menuknop van de taakbalk om de aanwijzer terug te krijgen.</string>
     <string name="capture_off">De muis wordt weer gedeeld met Android.</string>
     <string name="bar_own_window">Eigen venster</string>

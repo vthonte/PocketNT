@@ -1427,9 +1427,23 @@ HRESULT WINAPI draw_indexed_primitive(HANDLE h, const DrawIndexedArgs* a) {
     draw_indexed(u, a->type, a->base, a->least, a->vertices, a->start, a->count);
     return S_OK;
 }
-// Of vertices that the runtime has worked on: where they begin is in bytes.
+// Of vertices that the runtime has worked on: where they begin is in bytes. A buffer that
+// holds quads of different sizes does not begin each at a whole number of its own vertices,
+// so the rest of the division goes into where the stream begins, for this draw only.
+struct ByteBegin {
+    Device9& d;
+    u32 offset;
+    const u8* memory;
+    ByteBegin(Device9& d, int bytes) : d(d), offset(d.streams[0].offset), memory(d.streams[0].memory) {
+        const int rest = bytes - bytes / int(max_u(1, d.streams[0].stride)) * int(max_u(1, d.streams[0].stride));
+        d.streams[0].offset += u32(rest);
+        if (d.streams[0].memory) d.streams[0].memory += rest;
+    }
+    ~ByteBegin() { d.streams[0].offset = offset, d.streams[0].memory = memory; }
+};
 HRESULT WINAPI draw_primitive2(HANDLE h, const DrawArgs* a) {
     Use u(h);
+    ByteBegin begin(u.d, int(a->start));
     draw(u, a->type, a->start / max_u(1, u.d.streams[0].stride), a->count);
     return S_OK;
 }
@@ -1437,6 +1451,7 @@ HRESULT WINAPI draw_indexed_primitive2(HANDLE h, const DrawIndexed2Args* a, UINT
     Use u(h);
     Device9& d = u.d;
     if (indices) d.indices = nullptr, d.index_memory = static_cast<const u8*>(indices), d.index_size = size;
+    ByteBegin begin(d, a->base);
     draw_indexed(u, a->type, a->base / int(max_u(1, d.streams[0].stride)), a->least, a->vertices, a->start / max_u(1, d.index_size), a->count);
     return S_OK;
 }

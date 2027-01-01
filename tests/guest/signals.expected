@@ -1,0 +1,6 @@
+300 threads wait for something else: signals as quick as before: yes
+eight threads signal each other: ended 1, lost 0
+20 threads and a semaphore: 9999 of 9999 taken, 20 saw the event for all
+who waits longest is first: 0 1 2 3 4
+another process: 1000 of 1000 answers
+[exit 0]

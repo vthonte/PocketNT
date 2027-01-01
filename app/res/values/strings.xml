@@ -151,6 +151,7 @@
     <string name="display_restart_about">The new display scale will take effect once Windows restarts.</string>
     <string name="bar_mouse">Mouse</string>
     <string name="bar_capture">Mouse and trackpad for Windows only</string>
+    <string name="bar_keys">Keyboard with keys for Windows only</string>
     <string name="capture_on">Three and four fingers on the trackpad, and the edges of the screen, are for Windows now. Tap the screen, or the menu button of the taskbar, to get the pointer back.</string>
     <string name="capture_off">The mouse is shared with Android again.</string>
     <string name="bar_own_window">Window of its own</string>
@@ -276,6 +277,7 @@
     <string name="programs_basics">Basics</string>
     <string name="programs_everyday">Everyday tools</string>
     <string name="program_find">Find files by their name</string>
+    <string name="program_ssh">Connect to another computer over SSH</string>
     <string name="program_there">installed</string>
     <string name="program_size">%1$d MB</string>
     <string name="program_about">It is downloaded from %1$s (about %2$d MB) and then installed in Windows. Installing needs up to %3$d MB of free space; part of it is free again afterwards.</string>

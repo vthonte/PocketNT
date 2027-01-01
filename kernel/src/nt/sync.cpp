@@ -544,6 +544,11 @@ NTSYS(NtDelayExecution) {
     if (!deadline_of(c.arg(1), deadline)) {
         // An infinite sleep still wakes for APCs when alertable.
     } else if (*gp<int64_t>(c.arg(1)) == 0) {
+        // SleepEx(0, TRUE) runs queued APCs even though it does not wait.
+        if (c.flag(0)) {
+            NTSTATUS s = poll_objects(c, none, false, true);
+            if (s != st::TIMEOUT) return s;
+        }
         sched_yield();
         return st::SUCCESS;
     }

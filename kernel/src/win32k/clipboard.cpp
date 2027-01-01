@@ -407,7 +407,8 @@ NTSYS(NtUserGetClipboardData) {
         auto b = std::make_shared<Bitmap>();
         b->width = i->bmp_w;
         b->height = i->bmp_h;
-        b->pixels.assign(i->pixels.begin(), i->pixels.end());
+        b->pixels = Pixels(i->pixels.size());
+        std::copy(i->pixels.begin(), i->pixels.end(), b->pixels.data());
         return gdi_insert(b);
     }
     return i->handle;

@@ -334,6 +334,7 @@ void APIENTRY ArrayElement(GLint i) {
     NEED(c);
     auto one = [&](int place, const Attribute& a) {
         if (!a.on) return;
+        if (a.buffer && a.buffer->newer) { Lock l(*Device::get()); a.buffer->here(*Device::get()); }
         const u_char* base = a.buffer ? a.buffer->data.data() + reinterpret_cast<size_t>(a.pointer) : a.pointer;
         if (!base) return;
         float v[4];
@@ -1281,7 +1282,8 @@ void old_select(Context& c, const Draw& w) {
     Old& o = c.old;
     const Attribute& a = c.array->a[0];
     if (o.render != GL_SELECT || !a.on) return;
-    const u_char* base = a.buffer ? a.buffer->data.data() + reinterpret_cast<size_t>(a.pointer) : a.pointer;
+    if (a.buffer && a.buffer->newer) { Lock l(*Device::get()); a.buffer->here(*Device::get()); }
+        const u_char* base = a.buffer ? a.buffer->data.data() + reinterpret_cast<size_t>(a.pointer) : a.pointer;
     if (!base) return;
     const u_char* e = !w.type ? nullptr : c.array->elements ? c.array->elements->data.data() + reinterpret_cast<size_t>(w.at) : static_cast<const u_char*>(w.at);
     const Matrix all = o.projection.back() * o.modelview.back();

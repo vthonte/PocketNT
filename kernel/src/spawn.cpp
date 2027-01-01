@@ -460,7 +460,7 @@ int spawn_gpu_info(const std::vector<int>& fds) { return request(Request::GpuInf
 bool vulkan_available() { return !vulkan_program().empty(); }
 bool vulkan_offered() {
     const char* v = std::getenv("POCKETNT_VULKAN");
-    return v && *v == '1' && vulkan_available();
+    return !(v && *v == '0') && vulkan_available();
 }
 int spawn_vulkan(const std::vector<int>& fds) { return request(Request::Vulkan, fds); }
 

@@ -421,4 +421,34 @@ inline void text_alpha_row(u32* row, const u8* a, i32 n, u32 pixel) {
     }
 }
 
+// Copies n B8G8R8A8 pixels to R8G8B8A8 with opaque alpha (0xFF) for direct Android Bitmap uploads.
+inline void swap_rb_row(u32* dst, const u32* src, i32 n) {
+    i32 x = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    static constexpr uint8_t kIdx[16] = {
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+    };
+    const uint8x16_t idx = vld1q_u8(kIdx);
+    const uint32x4_t alpha = vdupq_n_u32(0xFF000000u);
+    for (; x + 16 <= n; x += 16) {
+        uint8x16_t p0 = vqtbl1q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(src + x)), idx);
+        uint8x16_t p1 = vqtbl1q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(src + x + 4)), idx);
+        uint8x16_t p2 = vqtbl1q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(src + x + 8)), idx);
+        uint8x16_t p3 = vqtbl1q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(src + x + 12)), idx);
+        vst1q_u32(dst + x, vorrq_u32(vreinterpretq_u32_u8(p0), alpha));
+        vst1q_u32(dst + x + 4, vorrq_u32(vreinterpretq_u32_u8(p1), alpha));
+        vst1q_u32(dst + x + 8, vorrq_u32(vreinterpretq_u32_u8(p2), alpha));
+        vst1q_u32(dst + x + 12, vorrq_u32(vreinterpretq_u32_u8(p3), alpha));
+    }
+    for (; x + 4 <= n; x += 4) {
+        uint8x16_t p = vqtbl1q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(src + x)), idx);
+        vst1q_u32(dst + x, vorrq_u32(vreinterpretq_u32_u8(p), alpha));
+    }
+#endif
+    for (; x < n; ++x) {
+        const u32 p = src[x];
+        dst[x] = 0xFF000000u | ((p & 0x00FF0000u) >> 16) | (p & 0x0000FF00u) | ((p & 0x000000FFu) << 16);
+    }
+}
+
 }  // namespace pn::win32k

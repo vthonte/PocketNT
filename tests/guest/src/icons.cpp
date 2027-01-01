@@ -72,4 +72,18 @@ int main() {
     GetIconInfo(icon, &info);
     GetObjectW(info.hbmColor, sizeof b, &b);
     printf("the icon: %ldx%ld\n", b.bmWidth, b.bmHeight);
+    // One that is loaded small is an icon too, and no cursor with a place that points.
+    HMODULE shell = LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_AS_DATAFILE);
+    HICON loaded = static_cast<HICON>(LoadImageW(shell, MAKEINTRESOURCEW(4), IMAGE_ICON, 16, 16, 0));
+    HICON shared = static_cast<HICON>(LoadImageW(shell, MAKEINTRESOURCEW(4), IMAGE_ICON, 16, 16, LR_SHARED));
+    HICON small = static_cast<HICON>(CopyImage(loaded, IMAGE_ICON, 20, 20, LR_COPYFROMRESOURCE));
+    HICON copy = static_cast<HICON>(CopyImage(LoadCursorW(nullptr, MAKEINTRESOURCEW(32515)), IMAGE_CURSOR, 0, 0, 0));
+    int icons = 0;
+    const HICON all[] = {loaded, shared, small};
+    for (HICON i : all) {
+        ICONINFO of{};
+        icons += GetIconInfo(i, &of) && of.fIcon;
+    }
+    ICONINFO cursor{};
+    printf("loaded ones are icons: %d of 3, a copied cursor: %d\n", icons, GetIconInfo(copy, &cursor) ? int(cursor.fIcon) : -1);
 }

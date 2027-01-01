@@ -113,6 +113,7 @@ struct Device {
     Resource* vertices;      // in slot 0, for DrawAuto
     UINT vertex_stride, vertex_offset;
     Pace pace;
+    u32 direct_slot;
     u32 cur_shader[6];
     u32 cur_cb[6][16], cur_cb_off[6][16];
     u32 cur_srv[6][128];
@@ -285,13 +286,15 @@ HRESULT make_surface(Device& d, Resource& r, HANDLE runtime) {
     const u32 bytes = planar(r.format) ? part.slice + r.plane_of(1).part(0).slice : part.slice;
     {
         Use u(d);
-        s->memory = u.c.take(bytes, Readback);
+        s->memory = u.c.take(direct_tail(bytes) + sizeof(DirectFrame), Readback);
         if (runtime && s->memory) g_shares.sweep(u), share = g_shares.add(r.id, r.colors);
     }
     HRESULT e = E_OUTOFMEMORY;
     if (s->memory) {
+        s->direct = reinterpret_cast<DirectFrame*>(d.client->at(s->memory) + direct_tail(bytes));
+        s->direct->serial = 0;
         // First as the kernel's Object::what, then what another device needs that opens it.
-        SharedTexture what{{0, r.width, r.height, 1, r.format, s->pitch, bytes, 1},
+        SharedTexture what{{0, r.width, r.height, 1, r.format, s->pitch, bytes, 1 | kDirectTail},
                            GetCurrentProcessId(), r.id, r.colors, share, r.dimension, r.depth, r.mips, r.layers, r.samples, r.bind};
         AllocationInfo info{0, d.client->at(s->memory), &what, sizeof what, 0, 0};
         AllocateArgs al{nullptr, 0, runtime, 0, 1, &info};
@@ -1214,7 +1217,7 @@ void WINAPI format_support(Handle h, UINT f, UINT* caps) {
     if (f == 21 || f == 22 || f == 46 || f == 47) r &= ~8u;  // half of a depth buffer: only to read
     if (x & Blendable) r |= 4;
     if (x & Vertex) r |= 0x100;
-    if (x & Storage) r |= 0x200;
+    if (x & Storage) r |= 0x200 | (dev(h).client->header().loads ? 0x20000 : 0);
     if (x & (Vertex | Sampled) && !(x & NoBuffers)) r |= 0x400;
     *caps = r ? r : 0x80000000;
 }
@@ -1310,8 +1313,34 @@ HRESULT WINAPI present(PresentArgs* a) {
     // The GPU starts on the frame, and nobody waits for it here: the kernel does, in the call or after it (NtGdiDdDDIPresent), while
     // the program records the next frame. There is one copy for the kernel to read, so the frame before has to be read first.
     d.pace.before(*d.client);
-    if (HRESULT e = copy_out(d, r, a->from_sub); e < 0) return e;
-    if (Use u(d); r.surface->serial = u.c.flush(), u.c.lost()) return HRESULT(0x887A0005);
+    const auto& hdr = d.client->header();
+    const u32 active_swap = hdr.direct_swap_id;
+    const bool fmt_ok = (r.format >= 87 && r.format <= 88) || (r.format >= 90 && r.format <= 93) || (r.format >= 27 && r.format <= 29);
+    const bool use_direct = active_swap != 0 && fmt_ok && !a->to.p &&
+                            r.width == hdr.direct_width && r.height == hdr.direct_height;
+    if (use_direct) {
+        if (!r.surface)
+            if (HRESULT e = make_surface(d, r, nullptr); e < 0) return e;
+        const u32 slot = d.direct_slot++ % kDirectSlots;
+        {
+            Use u(d);
+            auto& k = u.add<DirectPresentCmd>(Op::DirectPresent);
+            k.image = r.id;
+            k.layer = a->from_sub / r.mips;
+            k.width = r.width;
+            k.height = r.height;
+            k.slot = slot;
+            k.swap_id = active_swap;
+            u.c.push();
+            r.surface->serial = u.c.flush();
+            if (u.c.lost()) return HRESULT(0x887A0005);
+        }
+        *r.surface->direct = {r.surface->serial, active_swap, slot, r.surface->memory.place(), r.surface->pitch, r.width, r.height};
+    } else {
+        if (HRESULT e = copy_out(d, r, a->from_sub); e < 0) return e;
+        r.surface->direct->serial = 0;
+        if (Use u(d); r.surface->serial = u.c.flush(), u.c.lost()) return HRESULT(0x887A0005);
+    }
     const LONGLONG sent = ticks();
     PresentCallbackArgs p;
     memset(&p, 0, sizeof p);
@@ -1630,7 +1659,7 @@ HRESULT WINAPI caps(Handle, const CapsArgs* a) {
     if (a->type == 132) *static_cast<UINT*>(a->data) = 1;
     if (a->type == 145) *static_cast<UINT*>(a->data) = 1;    // MEMORY_ARCHITECTURE: one memory for both
     if (a->type == 153) *static_cast<UINT*>(a->data) = 40;   // GPUVA_CAPS: address bits of a resource
-    if (a->type == 129) *static_cast<UINT*>(a->data) = 0x2;  // SHADER: compute shaders
+    if (a->type == 129) *static_cast<UINT*>(a->data) = 0x2 | (Client::get()->header().loads ? 0x20 : 0);  // SHADER: compute shaders; typed loads of every format
     return S_OK;
 }
 

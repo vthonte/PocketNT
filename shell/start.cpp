@@ -296,7 +296,20 @@ static void look() {
     if (t) CloseHandle(t);
 }
 
-static void hide() {
+static POINT g_pointer;  // where it was when the menu was opened
+
+// Whether that was a tap or a click beside the menu just now. The button is up again by then: a tap is over at once.
+static bool tapped_beside() {
+    POINT at;
+    RECT r;
+    LASTINPUTINFO last{sizeof last};
+    GetCursorPos(&at);
+    GetWindowRect(g_window, &r);
+    GetLastInputInfo(&last);
+    return !PtInRect(&r, at) && (at.x != g_pointer.x || at.y != g_pointer.y) && GetTickCount() - last.dwTime < 1000;
+}
+
+void hide() {
     if (!g_shown) return;
     g_shown = false;
     g_down = false;
@@ -314,6 +327,7 @@ static void show() {
     g_scroll = 0;
     g_selected = -1;
     g_opened = GetTickCount64();
+    GetCursorPos(&g_pointer);
     g_frame_old = true;
     layout();
     draw();
@@ -473,7 +487,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             if (LOWORD(wp) != WA_INACTIVE) return 0;
             // The desktop takes the keyboard when its icons are there, some seconds after the taskbar: a menu that was opened
             // meanwhile stays, unless a tap on the desktop closes it.
-            if (g_shown && GetTickCount64() - g_begun < 30000 && reinterpret_cast<HWND>(lp) == taskbar::desktop() && GetAsyncKeyState(VK_LBUTTON) >= 0)
+            if (g_shown && GetTickCount64() - g_begun < 30000 && reinterpret_cast<HWND>(lp) == taskbar::desktop() && GetAsyncKeyState(VK_LBUTTON) >= 0 && !tapped_beside())
                 PostMessageW(w, kBack, 0, 0);
             else hide();
             return 0;

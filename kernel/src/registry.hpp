@@ -92,6 +92,8 @@ NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out);
 NTSTATUS reg_save_key(RegNode& src, int fd);
 // Whether a key is the root of the person's own registry, which is there from the start.
 bool reg_is_users(const RegNode& n);
+// Whether a key is the root of a program's own hive (\REGISTRY\A\<id>).
+bool reg_is_app_hive(const RegNode& n);
 NTSTATUS reg_rename(RegNode& n, const std::u16string& name);
 NTSTATUS reg_set_security(RegNode& n, const std::string& descriptor);
 

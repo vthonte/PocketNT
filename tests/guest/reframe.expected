@@ -1,0 +1,6 @@
+shown: frame painted, inside painted
+a new frame: frame painted, inside not painted
+a new frame, and all is to be painted: frame painted, inside painted
+no frame any more: frame painted, inside painted
+another shape: frame painted, inside painted
+[exit 0]

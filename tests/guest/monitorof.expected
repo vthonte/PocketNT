@@ -1,0 +1,8 @@
+LogicalToPhysicalPointForPerMonitorDPI: 1, 123 77
+PhysicalToLogicalPointForPerMonitorDPI: 1, 123 77
+LogicalToPhysicalPoint: 1, 123 77
+PhysicalToLogicalPoint: 1, 123 77
+the whole monitor: 1, right
+without the taskbar: 1, right
+exit code 0
+[exit 0]

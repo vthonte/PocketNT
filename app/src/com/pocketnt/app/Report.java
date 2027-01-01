@@ -158,6 +158,10 @@ final class Report {
             if (to == null) throw new IOException(FOLDER);
             Writer out = new BufferedWriter(new OutputStreamWriter(to, StandardCharsets.UTF_8));
             out.write(report);
+            if (kernel.crashes().isFile()) {
+                out.write("\n\n======== Programs that ended by a mistake ========\n");
+                copy(new FileInputStream(kernel.crashes()), kernel.crashes().length(), out);
+            }
             for (int i = 0; i < Kernel.LOGS; i++) {
                 if (!kernel.log(i).isFile()) continue;
                 out.write("\n\n======== Windows, " + (i == 0 ? "the last start" : "started " + i + " before that") + " ========\n");
@@ -243,6 +247,10 @@ final class Report {
         b.append("\nGraphics\n").append(Gpu.text()).append('\n');
         String ends = ends(a);
         if (!ends.isEmpty()) b.append("\nThe app ended before\n").append(ends);
+        String crashes = end(kernel.crashes(), 12000);
+        if (!crashes.isEmpty()) b.append("\nPrograms that ended by a mistake, the newest last\n").append(crashes);
+        String before = end(kernel.log(1), 3000);
+        if (!before.isEmpty()) b.append("\nThe end of the log before this one\n").append(memory(kernel.log(1))).append(before);
         String log = log(kernel.log());
         if (!log.isEmpty()) b.append("\nLog\n").append(log);
         return clean(b.toString().trim());
@@ -266,6 +274,35 @@ final class Report {
             // it never crashed
         }
         return b.toString();
+    }
+
+    /** The last lines of a file, as many as fit in. */
+    static String end(File f, int most) {
+        try (RandomAccessFile in = new RandomAccessFile(f, "r")) {
+            long size = in.length();
+            if (size == 0) return "";
+            byte[] b = readBytes(in, Math.max(0, size - most), (int) Math.min(size, most));
+            int from = size > most ? firstNewline(b) + 1 : 0;
+            String s = new String(b, from, b.length - from, StandardCharsets.UTF_8);
+            return s.endsWith("\n") ? s : s + "\n";
+        } catch (IOException e) {
+            return "";  // there is none
+        }
+    }
+
+    /** How memory went down in that session: the last few lines about it. */
+    private static String memory(File f) {
+        java.util.ArrayDeque<String> last = new java.util.ArrayDeque<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (!line.contains("[memory]")) continue;
+                last.add(line + "\n");
+                if (last.size() > 8) last.remove();
+            }
+        } catch (IOException e) {
+            return "";
+        }
+        return String.join("", last);
     }
 
     private static String log(File f) {
@@ -346,7 +383,7 @@ final class Report {
     /** Whether a line in the skipped middle should be kept in a report. */
     static boolean isKeyLine(String line) {
         if (line.isEmpty()) return false;
-        if (line.contains("[exception]") || line.contains("[crash]") || line.contains("[fastfail]")
+        if (line.contains("[exception]") || line.contains("[memory]") || line.contains("[crash]") || line.contains("[fastfail]")
                 || line.contains("[hard error]") || line.contains("[display]")
                 || line.contains("terminating with") || line.contains("[gpu]")
                 || line.contains("[log] detail limit reached")

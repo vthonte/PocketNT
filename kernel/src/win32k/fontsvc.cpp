@@ -40,8 +40,13 @@ u8 pitch_and_family(const FontFile& f) {
     return static_cast<u8>((f.fixed ? 0 : 1) | 6 | fam);
 }
 
-// Scripts as EnumFontFamiliesEx names them.
+// Scripts as EnumFontFamiliesEx names them. In its own language, a script is named in that
+// language: a Japanese program looking for the fonts it can use looks for 日本語, not Japanese.
 const char16_t* script_name(u8 charset) {
+    const u32 lang = g_config.lcid & 0x3FF;  // the primary language, without the sort
+    if (charset == 128 && lang == 0x11) return u"日本語";
+    if (charset == 129 && lang == 0x12) return u"한글";
+    if ((charset == 134 || charset == 136) && lang == 0x04) return u"中文";
     switch (charset) {
     case 0: return u"Western";
     case 2: return u"Symbol";
@@ -60,6 +65,49 @@ const char16_t* script_name(u8 charset) {
     case 238: return u"Central European";
     }
     return u"Other";
+}
+
+// The code page a character set is read in.
+u32 codepage_of(u8 charset) {
+    switch (charset) {
+    case 128: return 932;   // Japanese
+    case 129: return 949;   // Hangul
+    case 134: return 936;   // Chinese, simplified
+    case 136: return 950;   // Chinese, traditional
+    case 161: return 1253;  // Greek
+    case 162: return 1254;  // Turkish
+    case 163: return 1258;  // Vietnamese
+    case 177: return 1255;  // Hebrew
+    case 178: return 1256;  // Arabic
+    case 186: return 1257;  // Baltic
+    case 204: return 1251;  // Cyrillic
+    case 222: return 874;   // Thai
+    case 238: return 1250;  // Central European
+    case 255: return g_config.oemcp;
+    }
+    return 1252;  // Western, and symbol
+}
+
+// The character set a font instance is in: the one it was asked for where the face covers it,
+// else the one of the language programs run in, else the face's first. A program that converts
+// its text by the answer (GetTextCharset and friends) must not be told Western for a Japanese
+// face, or its Shift-JIS bytes are read one by one.
+u8 charset_of(const FontInstance& f) {
+    auto sets = font_charsets(*f.file);
+    if (f.charset != 1 && std::find(sets.begin(), sets.end(), f.charset) != sets.end()) return f.charset;
+    for (u8 cs : sets)
+        if (codepage_of(cs) == g_config.acp) return cs;
+    return sets[0];
+}
+
+// The character set a face is listed in when none was asked for: the one of the language
+// programs run in, where the face covers it, else its first. Listed Western, a Japanese face
+// is passed over by a program that takes only the fonts of its own script.
+u8 charset_listed(const FontFile& f) {
+    auto sets = font_charsets(f);
+    for (u8 cs : sets)
+        if (codepage_of(cs) == g_config.acp) return cs;
+    return sets[0];
 }
 
 }  // namespace
@@ -84,7 +132,7 @@ void write_text_metrics(u64 t, const FontInstance& f) {
     *gp<u8>(t + 0x35) = f.underline ? 0xFF : 0;
     *gp<u8>(t + 0x36) = f.strikeout ? 0xFF : 0;
     *gp<u8>(t + 0x37) = pitch_and_family(*f.file);
-    *gp<u8>(t + 0x38) = f.charset == 1 ? font_charsets(*f.file)[0] : f.charset;
+    *gp<u8>(t + 0x38) = charset_of(f);
 }
 
 // NtGdiGetCharWidthW(hdc, first, count, chars, flags, buffer): flags 2 = integers, else floats;
@@ -179,17 +227,16 @@ NTSYS(NtGdiGetTextCharsetInfo) {
     auto f = font_of(c);
     if (!f) return 1;
     if (u64 sig = c.arg(1)) std::memcpy(gp<void>(sig), &f->file->sig, sizeof(FontSignature));
-    auto sets = font_charsets(*f->file);
-    if (std::find(sets.begin(), sets.end(), f->charset) != sets.end()) return f->charset;
-    return sets[0];
+    return charset_of(*f);
 }
 
-// NtGdiGetCharSet(hdc, *codepage) -> charset
+// NtGdiGetCharSet(hdc) -> code page in the low word, charset in the high word. gdi32 asks this
+// for the code page it converts ANSI text with, so a Japanese font answering 932 is what makes
+// Shift-JIS text convert as pairs of bytes instead of one by one.
 NTSYS(NtGdiGetCharSet) {
     auto f = font_of(c);
-    u8 cs = f ? font_charsets(*f->file)[0] : 0;
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = cs == 134 ? 936 : 1252;
-    return cs;
+    u8 cs = f ? charset_of(*f) : 0;
+    return (u32(cs) << 16) | codepage_of(cs);
 }
 
 // NtGdiGetRealizationInfo(hdc, FONT_REALIZATION_INFO*): {size, flags, cache number, instance, files,
@@ -436,26 +483,33 @@ NTSYS(NtGdiEnumFonts) {
         u8 charset;
     };
     std::vector<Entry> list;
-    std::vector<std::u16string> seen;
+    std::vector<std::pair<std::u16string, u8>> seen;
     bool ex = c.arg32(1) == 3;  // EnumFontFamiliesEx tells of every character set
     for (auto& f : all_fonts()) {
         if (f->removed) continue;
-        std::u16string fam = upcase(f->family);
-        if (want.empty()) {
-            if (std::find(seen.begin(), seen.end(), fam) != seen.end()) continue;
-            seen.push_back(fam);
-        } else {
+        if (!want.empty()) {
             bool match = upcase(f->full) == want;
             for (auto& n : f->families) match = match || upcase(n) == want;
             if (!match) continue;
         }
         auto sets = font_charsets(*f);
+        std::vector<u8> listed;
         if (charset != 1) {
-            if (std::find(sets.begin(), sets.end(), charset) != sets.end()) list.push_back({f.get(), charset});
+            if (std::find(sets.begin(), sets.end(), charset) != sets.end()) listed.push_back(charset);
         } else if (ex) {
-            for (u8 cs : sets) list.push_back({f.get(), cs});
+            listed = sets;
         } else {
-            list.push_back({f.get(), sets[0]});
+            listed.push_back(charset_listed(*f));
+        }
+        // A family is told of once in a character set, and only once it is told of at all: a
+        // face passed over for its character set must not hide the next face of its family.
+        const std::u16string fam = upcase(f->family);
+        for (u8 cs : listed) {
+            if (want.empty()) {
+                if (std::find(seen.begin(), seen.end(), std::pair(fam, cs)) != seen.end()) continue;
+                seen.emplace_back(fam, cs);
+            }
+            list.push_back({f.get(), cs});
         }
     }
     u32 bytes = static_cast<u32>(list.size()) * kSize;
@@ -587,7 +641,7 @@ NTSYS(NtGdiGetFontResourceInfoInternalW) {
             const i32 weight = f->weight_class;
             std::memcpy(lf + 16, &weight, 4);
             lf[20] = f->italic ? 0xFF : 0;
-            lf[23] = font_charsets(*f)[0];
+            lf[23] = charset_listed(*f);
             lf[27] = static_cast<u8>((pitch_and_family(*f) & 0xF0) | (f->fixed ? 1 : 2));
             write_string(reinterpret_cast<u64>(lf + 28), 32, f->family);
             put(lf, sizeof lf);

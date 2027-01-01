@@ -15,6 +15,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -31,7 +32,7 @@ import java.util.Locale;
  */
 final class WindowsImage {
     static final String VERSION = "26H2", EDITION = "Professional";
-    static final String FOLDER = Environment.DIRECTORY_DOWNLOADS + "/PocketNT";
+    static final String FOLDER = folder();
     private static final String SERVER = "http://dl.delivery.mp.microsoft.com/filestreamingservice/files/",
             BUILD_26H2 = "26300.10251.261209-2346.26h2_ge_release_svc_refresh_CLIENTCONSUMER_RET_A64FRE_";
 
@@ -146,6 +147,12 @@ final class WindowsImage {
         } catch (SecurityException e) {  // of an app that was removed since, as this one once
             Log.i(Kernel.TAG, "not deleted: " + e);
         }
+    }
+
+    /** A file of that name, such as an app somebody saved without its ending, leaves no place for the folder. */
+    private static String folder() {
+        String usual = Environment.DIRECTORY_DOWNLOADS + "/PocketNT";
+        return new File(Environment.getExternalStorageDirectory(), usual).isFile() ? usual + " files" : usual;
     }
 
     private Uri find(Context ctx, boolean pending) {

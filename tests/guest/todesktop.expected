@@ -1,0 +1,6 @@
+at first: [bar] [program]
+a hidden child to the desktop: [bar] [child] [program]
+a new window: [bar] [new] [child] [program]
+the program to the front: [bar] [program] [new] [child]
+without the child, the new window to the front: [bar] [new] [program]
+[exit 0]

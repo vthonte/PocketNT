@@ -23,6 +23,7 @@ the back is not drawn: 000000ff
 instances: 0
 left: 7fc000ff
 right, added to green: 7fc000ff
+mapped: 456, unmapped: 1, now 01234!6789, too far: 0, error: 501
 texture: 0
 below left, red: ff0000ff
 below right, green: 00ff00ff

@@ -11,6 +11,7 @@ namespace gpu {
 
 inline bool g_decode_bptc = false;  // the GPU has no BC6H and BC7: their images are of plain texels
 inline bool g_decode_bc = false;    // the same for BC1, BC2 and BC3 (Mali)
+inline bool g_astc_bc1 = false;     // but those of BC1 are of ASTC 4x4, which it has
 inline bool g_decode_rgtc = false;  // and for BC4 and BC5 (Mali, Xclipse)
 inline bool g_no_a8 = false;        // the GPU has no texels of alpha alone: they are of red alone (Vulkan before maintenance5)
 inline bool g_no_4444 = false;      // the GPU has no A4R4G4B4: its texels are of B4G4R4A4, the same bits for other colours (Vulkan before 1.3)
@@ -26,6 +27,8 @@ struct Format {
     uint8_t view = 0;                      // 1: alpha reads as one; 2: the depth, 3: the stencil of a depth buffer, 4: red is the alpha,
                                            // 5: red, green, blue and alpha are in green, red, alpha and blue
     uint8_t decode = 0;                    // 1 to 7: from BC1 to BC7, unpacked on their way; 8: of three 32-bit numbers, a fourth is added
+    bool astc = false;                     // made into blocks of ASTC 4x4 instead, of 16 bytes
+    bool blocks() const { return block > 1 && (!decode || astc); }  // as the GPU has it
 };
 
 inline Format format_of(uint32_t dxgi) {
@@ -78,9 +81,10 @@ inline Format format_of(uint32_t dxgi) {
     return {};
 }
 
-// The same for an image, where three 32-bit numbers may be four. The program sees nothing of the fourth.
-inline Format image_format(uint32_t dxgi) {
+// The same for an image, where three 32-bit numbers may be four. The program sees nothing of the fourth. And BC1 may be ASTC.
+inline Format image_format(uint32_t dxgi, bool astc = false) {
     Format f = format_of(dxgi);
+    if (astc && g_astc_bc1 && f.decode == 1) f.color = dxgi == 72 ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK, f.astc = true;
     if (g_no_rgb32 && f.bytes == 12) f.color = format_of(dxgi - 4).color, f.view = 1, f.decode = 8;
     return f;
 }

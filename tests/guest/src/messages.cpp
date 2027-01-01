@@ -103,6 +103,28 @@ static void listen() {
     DestroyWindow(w);
 }
 
+// The same by who waits for the answers, as .NET and installers do after a change of the environment.
+static DWORD WINAPI waits(void*) {
+    DWORD_PTR result = 0;
+    const LPARAM text = reinterpret_cast<LPARAM>(L"Environment");
+    const bool sent = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 707, text, SMTO_NORMAL, 5000, &result) != 0;
+    SendMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 708, text);
+    return sent;
+}
+static void all_answer() {
+    HWND w = CreateWindowW(L"told", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    HANDLE t = CreateThread(nullptr, 0, waits, nullptr, 0, nullptr);
+    while (MsgWaitForMultipleObjects(1, &t, FALSE, 20000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    }
+    DWORD sent = 0;
+    GetExitCodeThread(t, &sent);
+    printf("all have answered: %lu\n", sent);
+    CloseHandle(t);
+    DestroyWindow(w);
+}
+
 // A window that destroys itself once more in its WM_DESTROY, as the pages of property sheets do: that call ends it.
 static LRESULT CALLBACK again_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     static int told = 0;
@@ -286,4 +308,5 @@ int main(int argc, char** argv) {
     dispatcher_queue();
     fflush(stdout);
     listen();
+    all_answer();
 }

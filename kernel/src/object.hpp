@@ -30,6 +30,7 @@ struct Object : std::enable_shared_from_this<Object> {
     std::u16string name;  // full NT path for named objects
     u32 grantable = ~0u;   // what its security descriptor lets a handle to it have, where that is looked at
     bool watched = false;  // a wait packet has or had it as its target (nt/iocp.cpp)
+    u32 waits = 0;         // how many waits of this process are for it, of those that wake_object looks through
     const char* kind = nullptr;  // tells objects of the type Other apart: a constant of who made it
 
     // Waiting. Callers hold wait_mutex().
@@ -43,7 +44,7 @@ struct Object : std::enable_shared_from_this<Object> {
 // threads it is for: with a pool of workers, waking all of them each time costs more than the work.
 std::mutex& wait_mutex();
 struct Waiter {
-    const std::vector<std::shared_ptr<Object>>* objects = nullptr;  // one of these may be signaled
+    const std::vector<std::shared_ptr<Object>>* objects = nullptr;  // one of these may be signaled; the same ones as long as it is listed
     Object* port = nullptr;                                         // a packet may arrive here
     Thread* alert = nullptr;                                        // the thread may be alerted by its id
     ~Waiter() { leave(); }

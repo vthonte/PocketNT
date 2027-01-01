@@ -25,11 +25,12 @@ struct Source {
     Texture* t = nullptr;
     const TextureFormat* f = nullptr;
     int level = 0, layer = 0, w = 0, h = 0, samples = 1;
-    UINT sub() const { return t ? t->target == GL_TEXTURE_3D ? level : level + layer * t->levels : 0; }
+    UINT sub() const { return t ? t->sub(level, layer) : 0; }
     int depth_at() const { return t && t->target == GL_TEXTURE_3D ? layer : 0; }
 };
 Source of(Device& d, const Attachment& a) {
     Source s;
+    if (a.t) a.t->sync();
     if (!a.t || !a.t->gpu || a.level >= a.t->levels) return s;
     s.t = a.t.get(), s.f = a.t->f, s.resource = a.t->gpu.get(), s.level = a.level, s.layer = std::max(a.layer, 0);
     s.w = a.t->width(a.level), s.h = a.t->target == GL_TEXTURE_1D_ARRAY ? 1 : a.t->height(a.level), s.samples = a.t->samples;
@@ -159,7 +160,8 @@ bool blit(Device& d, Source from, const Goal& to, const int a[4], const int b[4]
 }
 
 Goal goal(Device& d, Texture& t, int level, int layer, bool srgb = false) {
-    return {t.gpu.get(), UINT(t.target == GL_TEXTURE_3D ? level : level + layer * t.levels), t.width(level), t.target == GL_TEXTURE_1D_ARRAY ? 1 : t.height(level), t.target == GL_TEXTURE_3D ? layer : 0, t.f,
+    t.sync();
+    return {t.gpu.get(), t.sub(level, layer), t.width(level), t.target == GL_TEXTURE_1D_ARRAY ? 1 : t.height(level), t.target == GL_TEXTURE_3D ? layer : 0, t.f,
             t.samples, t.draw_on(d, level, layer, srgb), t.depth_of(d, level, layer)};
 }
 
@@ -172,7 +174,7 @@ Targets drawn_on(Context& c, Device& d) {
         return t;
     }
     Framebuffer& f = *c.draw_to;
-    t.w = t.h = 16384;
+    t.w = f.w ? f.w : 16384, t.h = f.h ? f.h : 16384;
     auto size = [&](const Attachment& a) { t.w = std::min(t.w, a.t->width(a.level)), t.h = std::min(t.h, a.t->target == GL_TEXTURE_1D_ARRAY ? 1 : a.t->height(a.level)); };
     for (int i = 0; i < 8; ++i) {
         const Attachment* a = f.draw[i] == GL_NONE ? nullptr : at(f, f.draw[i]);
@@ -409,7 +411,7 @@ GLenum APIENTRY CheckFramebufferStatus(GLenum target) {
         samples = a.t->samples, some = true;
     }
     if (f->depth.t && f->stencil.t && f->depth.t != f->stencil.t) return GL_FRAMEBUFFER_UNSUPPORTED;
-    return some ? GL_FRAMEBUFFER_COMPLETE : GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
+    return some || (f->w && f->h) ? GL_FRAMEBUFFER_COMPLETE : GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
 }
 void APIENTRY GetFramebufferAttachmentParameteriv(GLenum target, GLenum where, GLenum what, GLint* to) {
     NEED(c);

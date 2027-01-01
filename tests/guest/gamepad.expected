@@ -26,8 +26,12 @@ DirectInput: 'Controller (XBOX 360 For Windows)', type 215, product 028e045e
 DirectInput 0
   5 axes, 10 buttons, 1 hats, acquired 0
 XInput then: 0 1167, buttons 8204, triggers 255 0, sticks 32767 -32768 100 -200
+first forms: state 1, 20 bytes, there 1, buttons 8204, triggers 255 0, sticks 32767 -32768; capabilities 1, 24 bytes, type 1 1, motors ff ff
 DirectInput: X 65535 Y 65535 Z 65408 Rx 32867 Ry 32966, hat 27000, buttons 0 0 0 1 0 1
 raw input: came 1, reports 1, the last 00 ff ff ff ff 64 80 c7 80 80 ff 28 1c
+the state now: 0 1: 29 bytes, there 1, report of 20, buttons 8204, trigger 255
+  the next waits 1, then 0 1: 29 bytes, there 1, report of 20, buttons 1000, trigger 9
+  given up: 0 1 995
 gone 1
 XInput at last: 1167 1167, buttons 0000, triggers 0 0, sticks 0 0 0 0
 among all devices at last: others 1

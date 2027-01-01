@@ -114,14 +114,17 @@ struct Client final : Object<IAudioClient3> {
         if (stream.is_open()) return AUDCLNT_E_ALREADY_INITIALIZED;
         if (mode != AUDCLNT_SHAREMODE_SHARED && mode != AUDCLNT_SHAREMODE_EXCLUSIVE) return E_INVALIDARG;
         if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE) return AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
-        if (flags & AUDCLNT_STREAMFLAGS_LOOPBACK) return recording ? AUDCLNT_E_WRONG_ENDPOINT_TYPE : E_NOTIMPL;
+        const bool want_loopback = (flags & AUDCLNT_STREAMFLAGS_LOOPBACK) != 0;
+        if (want_loopback && recording) return AUDCLNT_E_WRONG_ENDPOINT_TYPE;
         Format parsed;
         if (!parsed.parse(f)) return AUDCLNT_E_UNSUPPORTED_FORMAT;
         if (parsed.rate != sound::kRate && !(flags & (AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_RATEADJUST)))
             return AUDCLNT_E_UNSUPPORTED_FORMAT;
-        if (!stream.open(recording, parsed)) return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
-        // Enough headroom for event-driven playback under translation jitter; at most what the ring holds.
-        duration = std::clamp<REFERENCE_TIME>(duration, 500000, 20000000);
+        if (!stream.open(recording, parsed, want_loopback)) return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+        loopback = want_loopback;
+        // Three periods at least, and more where that has turned out to be too little; at most what the ring holds.
+        const REFERENCE_TIME least = 300000 + REFERENCE_TIME(stream.cushion()) * 10000000 / sound::kRate;
+        duration = std::clamp<REFERENCE_TIME>(duration, least, 20000000);
         frames = static_cast<UINT32>((duration * parsed.rate + 9999999) / 10000000);
         this->flags = flags;
         piece.resize(size_t(frames) * parsed.align);
@@ -231,8 +234,9 @@ struct Client final : Object<IAudioClient3> {
         return Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, f, session_id);
     }
 
+    bool capturing() const { return recording || loopback; }
     UINT32 padding() {
-        if (recording) return std::min(stream.recorded(), frames);
+        if (capturing()) return std::min(stream.recorded(), frames);
         // First what was played: it only grows, up to what was written.
         UINT64 played = stream.played(), written = stream.written();
         return static_cast<UINT32>(std::min<UINT64>(written - std::min(played, written), frames));
@@ -250,10 +254,11 @@ struct Client final : Object<IAudioClient3> {
     static DWORD WINAPI pump(void* p) {
         auto* c = static_cast<Client*>(p);
         HANDLE quit = c->quit, event = c->event;
-        SetEvent(event);
+        const UINT32 period = std::max<UINT32>(1, c->stream.format().rate / 100);
+        if (!c->capturing()) SetEvent(event);
         while (WaitForSingleObject(quit, 0) == WAIT_TIMEOUT) {
             c->stream.wait();
-            if (!c->recording || c->stream.recorded()) SetEvent(event);
+            if (!c->capturing() || c->stream.recorded() >= period) SetEvent(event);
         }
         return 0;
     }
@@ -263,6 +268,7 @@ struct Client final : Object<IAudioClient3> {
     }
 
     const bool recording;
+    bool loopback = false;
     std::recursive_mutex mu;
     Stream stream;
     DWORD flags = 0;
@@ -362,7 +368,7 @@ struct Clock final : Service<IAudioClock, IAudioClock2> {
         return nullptr;
     }
     UINT64 position() {
-        if (client->recording) return client->stream.taken();
+        if (client->capturing()) return client->stream.taken();
         UINT64 played = client->stream.played();
         UINT32 late = client->running ? client->stream.latency() : 0;
         // Never back: when the stream stops, what is on its way is still heard.
@@ -582,8 +588,8 @@ HRESULT Client::GetService(REFIID id, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     if (!stream.is_open()) return AUDCLNT_E_NOT_INITIALIZED;
-    if (IsEqualIID(id, __uuidof(IAudioRenderClient))) return recording ? AUDCLNT_E_WRONG_ENDPOINT_TYPE : hand_out(new Render(this), id, out);
-    if (IsEqualIID(id, __uuidof(IAudioCaptureClient))) return !recording ? AUDCLNT_E_WRONG_ENDPOINT_TYPE : hand_out(new Capture(this), id, out);
+    if (IsEqualIID(id, __uuidof(IAudioRenderClient))) return capturing() ? AUDCLNT_E_WRONG_ENDPOINT_TYPE : hand_out(new Render(this), id, out);
+    if (IsEqualIID(id, __uuidof(IAudioCaptureClient))) return !capturing() ? AUDCLNT_E_WRONG_ENDPOINT_TYPE : hand_out(new Capture(this), id, out);
     if (IsEqualIID(id, __uuidof(IAudioClock))) return hand_out(new Clock(this), id, out);
     if (IsEqualIID(id, __uuidof(IAudioClockAdjustment)))
         return flags & AUDCLNT_STREAMFLAGS_RATEADJUST ? hand_out(new ClockAdjustment(this), id, out) : E_INVALIDARG;
@@ -598,6 +604,7 @@ namespace {
 // ---- the volume of the device ----------------------------------------------------------------
 
 struct EndpointVolume final : Object<IAudioEndpointVolumeEx, IAudioMeterInformation> {
+    explicit EndpointVolume(bool recording) : recording(recording) {}
     static constexpr float kLeast = -65.25f;
     void* find(REFIID id) override {
         if (IsEqualIID(id, __uuidof(IAudioEndpointVolume)) || IsEqualIID(id, __uuidof(IAudioEndpointVolumeEx))) return static_cast<IAudioEndpointVolumeEx*>(this);
@@ -610,11 +617,10 @@ struct EndpointVolume final : Object<IAudioEndpointVolumeEx, IAudioMeterInformat
     static float level_of(float gain) { return gain > 0 ? std::max(kLeast, 20 * log10f(gain)) : kLeast; }
     HRESULT set(float scalar) {
         if (!(scalar >= 0 && scalar <= 1)) return E_INVALIDARG;
-        sound::Request r{1, 0, {gain_of(scalar), 0}};
-        master(&r);
+        master(recording, {1, 0, {gain_of(scalar), 0}});
         return S_OK;
     }
-    float get() { return scalar_of(master().gain); }
+    float get() { return scalar_of(master(recording).gain); }
 
     HRESULT STDMETHODCALLTYPE RegisterControlChangeNotify(IAudioEndpointVolumeCallback* p) override { return p ? S_OK : E_POINTER; }
     HRESULT STDMETHODCALLTYPE UnregisterControlChangeNotify(IAudioEndpointVolumeCallback* p) override { return p ? S_OK : E_POINTER; }
@@ -624,19 +630,18 @@ struct EndpointVolume final : Object<IAudioEndpointVolumeEx, IAudioMeterInformat
         return set(db <= kLeast ? 0 : scalar_of(powf(10, db / 20)));
     }
     HRESULT STDMETHODCALLTYPE SetMasterVolumeLevelScalar(float v, LPCGUID) override { return set(v); }
-    HRESULT STDMETHODCALLTYPE GetMasterVolumeLevel(float* v) override { return v ? *v = level_of(master().gain), S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetMasterVolumeLevel(float* v) override { return v ? *v = level_of(master(recording).gain), S_OK : E_POINTER; }
     HRESULT STDMETHODCALLTYPE GetMasterVolumeLevelScalar(float* v) override { return v ? *v = get(), S_OK : E_POINTER; }
     HRESULT STDMETHODCALLTYPE SetChannelVolumeLevel(UINT c, float v, LPCGUID g) override { return c > 1 ? E_INVALIDARG : SetMasterVolumeLevel(v, g); }
     HRESULT STDMETHODCALLTYPE SetChannelVolumeLevelScalar(UINT c, float v, LPCGUID) override { return c > 1 ? E_INVALIDARG : set(v); }
     HRESULT STDMETHODCALLTYPE GetChannelVolumeLevel(UINT c, float* v) override { return c > 1 ? E_INVALIDARG : GetMasterVolumeLevel(v); }
     HRESULT STDMETHODCALLTYPE GetChannelVolumeLevelScalar(UINT c, float* v) override { return c > 1 ? E_INVALIDARG : GetMasterVolumeLevelScalar(v); }
     HRESULT STDMETHODCALLTYPE SetMute(WINBOOL m, LPCGUID) override {
-        if (!!master().mute == !!m) return S_FALSE;
-        sound::Request r{2, m ? 1ull : 0ull, {}};
-        master(&r);
+        if (!!master(recording).mute == !!m) return S_FALSE;
+        master(recording, {2, m ? 1ull : 0ull, {}});
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetMute(WINBOOL* m) override { return m ? *m = master().mute != 0, S_OK : E_POINTER; }
+    HRESULT STDMETHODCALLTYPE GetMute(WINBOOL* m) override { return m ? *m = master(recording).mute != 0, S_OK : E_POINTER; }
     HRESULT STDMETHODCALLTYPE GetVolumeStepInfo(UINT* step, UINT* count) override {
         if (step) *step = static_cast<UINT>(lroundf(get() * 50));
         if (count) *count = 51;
@@ -656,17 +661,19 @@ struct EndpointVolume final : Object<IAudioEndpointVolumeEx, IAudioMeterInformat
 
     HRESULT STDMETHODCALLTYPE GetPeakValue(float* v) override {
         if (!v) return E_POINTER;
-        sound::Master m = master();
+        sound::Master m = master(recording);
         *v = std::max(m.peak[0], m.peak[1]);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetMeteringChannelCount(UINT* n) override { return n ? *n = 2, S_OK : E_POINTER; }
     HRESULT STDMETHODCALLTYPE GetChannelsPeakValues(UINT32 n, float* v) override {
         if (!v) return E_POINTER;
-        sound::Master m = master();
+        sound::Master m = master(recording);
         for (UINT32 c = 0; c < n; ++c) v[c] = c < 2 ? m.peak[c] : 0;
         return S_OK;
     }
+
+    const bool recording;
 };
 
 // ---- devices ---------------------------------------------------------------------------------
@@ -742,7 +749,7 @@ struct Device final : Object<IMMDevice, IMMEndpoint> {
         if (IsEqualIID(id, __uuidof(IAudioClient)) || IsEqualIID(id, __uuidof(IAudioClient2)) || IsEqualIID(id, __uuidof(IAudioClient3)))
             return hand_out(new Client(recording), id, out);
         if (IsEqualIID(id, __uuidof(IAudioEndpointVolume)) || IsEqualIID(id, __uuidof(IAudioEndpointVolumeEx)) || IsEqualIID(id, __uuidof(IAudioMeterInformation)))
-            return hand_out(new EndpointVolume, id, out);
+            return hand_out(new EndpointVolume(recording), id, out);
         if (IsEqualIID(id, __uuidof(IAudioSessionManager)) || IsEqualIID(id, __uuidof(IAudioSessionManager2))) return hand_out(new SessionManager, id, out);
         return E_NOINTERFACE;
     }

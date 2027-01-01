@@ -56,8 +56,12 @@ struct Stream {
 Stream vertices{D3D11_BIND_VERTEX_BUFFER}, indices{D3D11_BIND_INDEX_BUFFER};
 
 Com<ID3D11Buffer> driver_constants;
-struct Values { int first_vertex; float size, window[2], clip[8]; UINT swizzles[16][4]; } driver_values = {INT_MIN};  // as kHelpers in glsl.cpp has them
-static_assert(offsetof(Values, swizzles) == 48);
+struct Values {
+    int first_vertex; float size, window[2], clip[8];
+    int instance = 0, number = 0, indirect_at = -1; float turned = -1; UINT groups[3] = {}, fill = 0; float depth_from[2] = {0.5f, 0.5f}, fill2[2] = {};
+    UINT swizzles[16][4];
+} driver_values = {INT_MIN};  // as kHelpers in glsl.cpp has them
+static_assert(offsetof(Values, swizzles) == 96);
 
 D3D11_BLEND blend_of(GLenum f, bool alpha) {
     switch (f) {
@@ -111,7 +115,14 @@ void state(Context& c, Device& d, const Targets& s, bool widened) {
     t.SrcBlend = blend_of(c.blend_src, false), t.DestBlend = blend_of(c.blend_dst, false), t.BlendOp = blend_op(c.blend_op);
     t.SrcBlendAlpha = blend_of(c.blend_src_alpha, true), t.DestBlendAlpha = blend_of(c.blend_dst_alpha, true), t.BlendOpAlpha = blend_op(c.blend_op_alpha);
     for (int k = 0; k < 8; ++k) {
-        if (k) b.RenderTarget[k] = t;
+        if (k) b.RenderTarget[k] = b.RenderTarget[0];
+        if (c.blends_apart) {
+            const auto& e = c.blends[k];
+            auto& to = b.RenderTarget[k];
+            to.SrcBlend = blend_of(e.src, false), to.DestBlend = blend_of(e.dst, false), to.BlendOp = blend_op(e.op);
+            to.SrcBlendAlpha = blend_of(e.src_alpha, true), to.DestBlendAlpha = blend_of(e.dst_alpha, true), to.BlendOpAlpha = blend_op(e.op_alpha);
+            b.IndependentBlendEnable = TRUE;
+        }
         b.RenderTarget[k].BlendEnable = blend && !c.no_blend[k];
         if (c.no_blend[k] != c.no_blend[0]) b.IndependentBlendEnable = TRUE;
         b.RenderTarget[k].RenderTargetWriteMask = 0;
@@ -135,7 +146,7 @@ void state(Context& c, Device& d, const Targets& s, bool widened) {
     memset(&r, 0, sizeof r);
     r.FillMode = c.polygon == GL_LINE ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
     r.CullMode = widened || !c.enabled(GL_CULL_FACE) || c.cull == GL_FRONT_AND_BACK ? D3D11_CULL_NONE : c.cull == GL_FRONT ? D3D11_CULL_FRONT : D3D11_CULL_BACK;
-    r.FrontCounterClockwise = c.front == GL_CW;  // the picture is upside down for Direct3D
+    r.FrontCounterClockwise = (c.front == GL_CW) != c.upper_left;  // the picture is upside down for Direct3D
     if (c.enabled(GL_POLYGON_OFFSET_FILL)) r.DepthBias = INT(lroundf(c.offset_units)), r.SlopeScaledDepthBias = c.offset_factor;
     r.DepthClipEnable = !c.enabled(GL_DEPTH_CLAMP);
     r.ScissorEnable = TRUE;
@@ -144,6 +155,19 @@ void state(Context& c, Device& d, const Targets& s, bool widened) {
 
     const D3D11_VIEWPORT v{float(c.viewport[0]), float(c.viewport[1]), float(c.viewport[2]), float(c.viewport[3]), float(std::min(c.depth_range[0], c.depth_range[1])),
                            float(std::max(c.depth_range[0], c.depth_range[1]))};
+    if (c.many_ports) {
+        D3D11_VIEWPORT all[16];
+        D3D11_RECT cuts[16];
+        for (int i = 0; i < 16; ++i) {
+            const auto& p = c.ports[i];
+            all[i] = {p.at[0], p.at[1], p.at[2], p.at[3], float(std::min(p.range[0], p.range[1])), float(std::max(p.range[0], p.range[1]))};
+            cuts[i] = {0, 0, s.w, s.h};
+            if (p.cuts) cuts[i] = {std::max(p.cut[0], 0), std::max(p.cut[1], 0), std::max(p.cut[0] + p.cut[2], 0), std::max(p.cut[1] + p.cut[3], 0)};
+            if (c.enabled(GL_RASTERIZER_DISCARD)) cuts[i] = {};
+        }
+        x.RSSetViewports(16, all), x.RSSetScissorRects(16, cuts);
+        return;
+    }
     x.RSSetViewports(1, &v);
     D3D11_RECT cut{0, 0, s.w, s.h};
     if (c.enabled(GL_SCISSOR_TEST))
@@ -278,7 +302,8 @@ bool input(Context& c, Device& d, const Draw& w, int low, int high) {
                     if (here < 0) return false;
                     f = own, buffers[n] = vertices.buffer.get(), strides[n] = step, offsets[n] = UINT(here) - UINT(low) * step;
                 } else {
-                    const int from = divisor ? 0 : low, to = divisor ? (w.instances - 1) / int(divisor) : high;
+                    const int from = divisor ? 0 : low, to = divisor ? (w.instances - 1) / int(divisor) + int(w.instance) : high;
+                    if (a.buffer) a.buffer->here(d);
                     made.assign(size_t(to - from + 1) * 16, 0);
                     const u_char* base = a.buffer ? a.buffer->data.data() + offset : a.pointer;
                     for (int i = from; i <= to; ++i) {
@@ -321,7 +346,7 @@ void constants(Context& c, Device& d, const Values& values, bool swizzled) {
     if (p.constants) {
         if (p.dirty) x.UpdateSubresource(p.constants.get(), 0, nullptr, p.uniforms.data(), 0, 0);
         ID3D11Buffer* b = p.constants.get();
-        x.VSSetConstantBuffers(0, 1, &b), x.PSSetConstantBuffers(0, 1, &b);
+        p.compute ? x.CSSetConstantBuffers(0, 1, &b) : (x.VSSetConstantBuffers(0, 1, &b), x.PSSetConstantBuffers(0, 1, &b));
         if (has_gs) x.GSSetConstantBuffers(0, 1, &b);
     }
     p.dirty = false;
@@ -336,7 +361,14 @@ void constants(Context& c, Device& d, const Values& values, bool swizzled) {
         const size_t copy = std::min(want, have);
         const u_char* src = r.buffer->data.data() + r.offset;
         auto& slot = p.block_buffers[i];
-        if (!slot.gpu || slot.bytes.size() != padded) {
+        if (r.buffer->newer && copy) {  // from there to there
+            ID3D11Buffer* from = r.buffer->on_gpu(d);
+            const D3D11_BUFFER_DESC desc{UINT(padded), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+            if (!from || (!slot.gpu && FAILED(d.device->CreateBuffer(&desc, nullptr, slot.gpu.put())))) continue;
+            const D3D11_BOX part{UINT(r.offset), 0, 0, UINT(r.offset + copy), 1, 1};
+            x.CopySubresourceRegion(slot.gpu.get(), 0, 0, 0, 0, from, 0, &part);
+            slot.bytes.clear();
+        } else if (!slot.gpu || slot.bytes.size() != padded) {
             slot.bytes.assign(padded, 0);
             memcpy(slot.bytes.data(), src, copy);
             const D3D11_BUFFER_DESC desc{UINT(padded), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
@@ -356,7 +388,7 @@ void constants(Context& c, Device& d, const Values& values, bool swizzled) {
             }
         }
         ID3D11Buffer* raw = slot.gpu.get();
-        x.VSSetConstantBuffers(UINT(i) + 1, 1, &raw), x.PSSetConstantBuffers(UINT(i) + 1, 1, &raw);
+        p.compute ? x.CSSetConstantBuffers(UINT(i) + 1, 1, &raw) : (x.VSSetConstantBuffers(UINT(i) + 1, 1, &raw), x.PSSetConstantBuffers(UINT(i) + 1, 1, &raw));
         if (has_gs) x.GSSetConstantBuffers(UINT(i) + 1, 1, &raw);
     }
     if (!driver_constants) {
@@ -371,7 +403,7 @@ void constants(Context& c, Device& d, const Values& values, bool swizzled) {
         }
         if (!d.driver_constants_bound) {
             ID3D11Buffer* b = driver_constants.get();
-            x.VSSetConstantBuffers(13, 1, &b), x.GSSetConstantBuffers(13, 1, &b), x.PSSetConstantBuffers(13, 1, &b);
+            x.VSSetConstantBuffers(13, 1, &b), x.GSSetConstantBuffers(13, 1, &b), x.PSSetConstantBuffers(13, 1, &b), x.CSSetConstantBuffers(13, 1, &b);
             d.driver_constants_bound = true;
         }
     }
@@ -395,14 +427,15 @@ bool pictures(Context& c, Device& d, Values* values) {
             const Unit& u = c.units[unit];
             n = std::max(n, v.location + k + 1);
             if (!u.t[slot]) continue;
-            if (memcmp(u.t[slot]->swizzle, kStraight, sizeof kStraight)) {
+            const bool stencil = u.t[slot]->stencil && u.t[slot]->f && u.t[slot]->f->base == GL_DEPTH_STENCIL;  // for Direct3D it is the second part
+            if (stencil || memcmp(u.t[slot]->swizzle, kStraight, sizeof kStraight)) {
                 if (!swizzled) {
                     for (auto& s : values->swizzles) for (UINT i = 0; i < 4; ++i) s[i] = i;
                     swizzled = true;
                 }
                 for (int i = 0; i < 4; ++i) {
                     const GLenum e = u.t[slot]->swizzle[i];
-                    values->swizzles[v.location + k][i] = e == GL_ZERO ? 4 : e == GL_ONE ? 5 : e - GL_RED;
+                    values->swizzles[v.location + k][i] = e == GL_ZERO ? 4 : e == GL_ONE ? 5 : stencil ? e == GL_RED ? 1 : e == GL_ALPHA ? 5 : 4 : e - GL_RED;
                 }
             }
             views[v.location + k] = u.t[slot]->view(d);
@@ -410,13 +443,124 @@ bool pictures(Context& c, Device& d, Values* values) {
         }
     }
     if (!n) return false;
+    if (p.compute) return x.CSSetShaderResources(0, n, views), x.CSSetSamplers(0, n, samplers), swizzled;
     x.VSSetShaderResources(0, n, views), x.PSSetShaderResources(0, n, views);
     x.VSSetSamplers(0, n, samplers), x.PSSetSamplers(0, n, samplers);
     if (!p.l.geometry.empty()) x.GSSetShaderResources(0, n, views), x.GSSetSamplers(0, n, samplers);
     return swizzled;
 }
 
+// Storage blocks and images, for all of the program's shaders. How many can be written.
+UINT stores(Context& c, Device& d, ID3D11UnorderedAccessView* (&written)[64]) {
+    ID3D11DeviceContext& x = *d.context.get();
+    Program& p = *c.program;
+    auto look = [&](int at, ID3D11View* v) {
+        ID3D11ShaderResourceView* s = static_cast<ID3D11ShaderResourceView*>(v);
+        if (p.compute) return x.CSSetShaderResources(UINT(at), 1, &s);
+        x.VSSetShaderResources(UINT(at), 1, &s), x.PSSetShaderResources(UINT(at), 1, &s);
+        if (!p.l.geometry.empty()) x.GSSetShaderResources(UINT(at), 1, &s);
+    };
+    // First everything is made, since what is made anew goes to another place.
+    auto range = [&](size_t i) -> const Range& { return p.l.buffers[i].counters ? c.counter_ranges[p.buffer_binding[i] & 7] : c.storage_ranges[p.buffer_binding[i]]; };
+    for (size_t i = 0; i < p.l.buffers.size(); ++i) {
+        const glsl::Block& b = p.l.buffers[i];
+        const Range& r = range(i);
+        bool also_written = false;
+        if (!b.written && r.buffer)
+            for (size_t k = 0; k < p.l.buffers.size(); ++k) also_written |= p.l.buffers[k].written && range(k).buffer == r.buffer;
+        ID3D11View* v = !r.buffer ? nullptr : also_written ? r.buffer->as_it_was(d, r.offset, r.size) : r.buffer->part(d, r.offset, r.size, DXGI_FORMAT_UNKNOWN, 4, b.written);
+        if (b.written) written[b.binding - p.l.first_written] = static_cast<ID3D11UnorderedAccessView*>(v);
+        else look(b.binding, v);
+    }
+    size_t unit = 0;
+    for (const glsl::Variable& i : p.l.images)
+        for (int k = 0; k < (i.type.dims.empty() ? 1 : i.type.dims[0]); ++k, ++unit) {
+            const int n = p.image_units[unit];
+            const Context::Image* m = n >= 0 && n < 8 ? &c.images[n] : nullptr;
+            ID3D11View* v = m && m->t && m->f ? m->t->image(d, m->level, m->layer, m->f, i.flat) : nullptr;
+            if (i.flat) written[i.location + k - p.l.first_written] = static_cast<ID3D11UnorderedAccessView*>(v);
+            else look(i.location + k, v);
+        }
+    return UINT(p.l.written);
+}
+void stored(Context& c) {  // what is here of them is old now
+    const Program& p = *c.program;
+    for (size_t i = 0; i < p.l.buffers.size(); ++i)
+        if (const glsl::Block& b = p.l.buffers[i]; b.written)
+            if (const Range& r = b.counters ? c.counter_ranges[p.buffer_binding[i] & 7] : c.storage_ranges[p.buffer_binding[i]]; r.buffer) r.buffer->newer = true;
+    size_t unit = 0;
+    for (const glsl::Variable& i : p.l.images)
+        for (int k = 0; k < (i.type.dims.empty() ? 1 : i.type.dims[0]); ++k, ++unit)
+            if (const int n = p.image_units[unit]; i.flat && n >= 0 && n < 8 && c.images[n].t && c.images[n].t->buffer) c.images[n].t->buffer->newer = true;
+}
+void only_driver(Device& d, const Values& v) {
+    if (!memcmp(&driver_values, &v, offsetof(Values, swizzles))) return;
+    memcpy(&driver_values, &v, offsetof(Values, swizzles));
+    d.context->UpdateSubresource(driver_constants.get(), 0, nullptr, &driver_values, 0, 0);
+}
+// Where a shader looks that could take its numbers from a buffer, but has them from the program. Mali's GPU stops when there is none at all.
+ID3D11ShaderResourceView* no_arguments(Device& d) {
+    static Com<ID3D11Buffer> b;
+    static Com<ID3D11ShaderResourceView> v;
+    if (v) return v.get();
+    static const UINT zeros[8] = {};
+    const D3D11_BUFFER_DESC w{sizeof zeros, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+    const D3D11_SUBRESOURCE_DATA init{zeros, 0, 0};
+    D3D11_SHADER_RESOURCE_VIEW_DESC r{DXGI_FORMAT_R32_TYPELESS, D3D11_SRV_DIMENSION_BUFFEREX, {}};
+    r.BufferEx = {0, 8, D3D11_BUFFEREX_SRV_FLAG_RAW};
+    if (SUCCEEDED(d.device->CreateBuffer(&w, &init, b.put()))) d.device->CreateShaderResourceView(b.get(), &r, v.put());
+    return v.get();
+}
+// What the GPU has written for a draw, brought here.
+Draw known(Device& d, const Draw& w) {
+    w.args->here(d);
+    Draw k = w;
+    k.args = nullptr, k.rest = nullptr;
+    const u_char* p = w.args->data.data() + w.args_at;
+    k.count = read<int>(p), k.instances = read<int>(p + 4);
+    if (w.type) k.at = reinterpret_cast<const void*>(size_t(read<u_int>(p + 8)) * (w.type == GL_UNSIGNED_BYTE ? 1 : w.type == GL_UNSIGNED_SHORT ? 2 : 4)), k.base = read<int>(p + 12), k.instance = read<u_int>(p + 16);
+    else k.first = read<int>(p + 8), k.instance = read<u_int>(p + 12);
+    return k;
+}
+
 }  // namespace
+
+void dispatch(UINT gx, UINT gy, UINT gz, Buffer* args, size_t at) {
+    NEED(c);
+    if (!c->program || !c->program->compute) return c->fail(GL_INVALID_OPERATION);
+    Device& d = *Device::get();
+    Lock l(d);
+    ID3D11DeviceContext& x = *d.context.get();
+    Program& p = *c->program;
+    if (args && !args->newer) memcpy(&gx, args->data.data() + at, 4), memcpy(&gy, args->data.data() + at + 4, 4), memcpy(&gz, args->data.data() + at + 8, 4), args = nullptr;
+    if (!args && (!gx || !gy || !gz)) return;
+    ID3D11RenderTargetView* nothing = nullptr;
+    x.OMSetRenderTargets(1, &nothing, nullptr);  // what was drawn on can be looked at
+    Values values{};
+    values.indirect_at = args ? int(at) : -1, values.groups[0] = gx, values.groups[1] = gy, values.groups[2] = gz, values.turned = -1;
+    ID3D11UnorderedAccessView* written[64] = {};
+    ID3D11Buffer* there = args ? args->on_gpu(d, true) : nullptr;
+    const UINT n = stores(*c, d, written);
+    const bool swizzled = pictures(*c, d, &values);
+    ID3D11ComputeShader* shader = compute_of(d, p, swizzled);
+    if (!shader) return say("[pntgl] a compute shader with turned textures: %s", p.log.c_str()), c->fail(GL_INVALID_OPERATION);
+    constants(*c, d, values, swizzled);
+    if (args) {
+        ID3D11ShaderResourceView* v = static_cast<ID3D11ShaderResourceView*>(args->part(d, 0, 0, DXGI_FORMAT_UNKNOWN, 4, false));
+        x.CSSetShaderResources(glsl::kIndirectAt, 1, &v);
+    } else {
+        ID3D11ShaderResourceView* v = no_arguments(d);
+        x.CSSetShaderResources(glsl::kIndirectAt, 1, &v);
+    }
+    if (n) x.CSSetUnorderedAccessViews(0, n, written, nullptr);
+    x.CSSetShader(shader, nullptr, 0);
+    args ? x.DispatchIndirect(there, UINT(at)) : x.Dispatch(gx, gy, gz);
+    ID3D11UnorderedAccessView* none[64] = {};
+    if (n) x.CSSetUnorderedAccessViews(0, n, none, nullptr);
+    ID3D11ShaderResourceView* unseen[128] = {};
+    x.CSSetShaderResources(0, 128, unseen);
+    stored(*c);
+}
 
 void draw(const Draw& w) {
     NEED(c);
@@ -432,10 +576,10 @@ void draw(const Draw& w) {
         ~Own() { if (own) c.program.reset(); }
     } own{*c};
     if (own.own) c->program = old_program(*c);
-    if (!c->program) return c->fail(GL_INVALID_OPERATION);
+    if (!c->program || c->program->compute) return c->fail(GL_INVALID_OPERATION);
     old_uniforms(*c, *c->program);
     const Targets targets = drawn_on(*c, d);
-    if (!targets.count && !targets.depth && !c->feedback.on) return;
+    if (!targets.count && !targets.depth && !c->feedback.on && !c->program->l.written) return;
 
     // Indices, as numbers of 32 bits: only where Direct3D cannot take what is there.
     const Buffer* elements = c->array->elements.get();
@@ -443,7 +587,7 @@ void draw(const Draw& w) {
     const u_char* from = nullptr;
     if (w.type) {
         const size_t offset = reinterpret_cast<size_t>(w.at);
-        if (elements && offset + size_t(w.count) * size > elements->data.size()) return c->fail(GL_INVALID_OPERATION);
+        if (elements && !w.args && offset + size_t(w.count) * size > elements->data.size()) return c->fail(GL_INVALID_OPERATION);
         from = elements ? elements->data.data() + offset : static_cast<const u_char*>(w.at);
         if (!from) return;
     }
@@ -479,6 +623,20 @@ void draw(const Draw& w) {
     // A color for all of a triangle or line is its last corner's; for Direct3D it is the first one's.
     const bool turn = c->program->flat && !geometry && w.mode != GL_POINTS && w.mode != GL_POLYGON && w.mode < GL_LINES_ADJACENCY;
     if (turn) build = true, strip = false, how = w.mode == GL_LINES || w.mode == GL_LINE_STRIP || w.mode == GL_LINE_LOOP ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    // Which vertices, for arrays that have to be copied.
+    bool copied = false;
+    for (const glsl::Variable& v : c->program->l.attributes) {
+        const Attribute& a = c->array->a[std::clamp(v.location, 0, 15)];
+        copied = copied || (a.on && (!a.buffer || format_of(a) == DXGI_FORMAT_UNKNOWN || a.stride % 4 || reinterpret_cast<size_t>(a.pointer) % 4 || a.stride > 2048 ||
+                                     a.integer != (v.type.base != glsl::Base::Float) || v.type.cols > 1));
+    }
+    const bool looks = build || copied || (w.type && (size == 1 || !elements || reinterpret_cast<size_t>(w.at) % size || (restarts && (!strip || restart != all_ones))));
+    if (w.args && looks) {
+        draw(known(d, w));
+        if (w.rest) for (const Draw& r : *w.rest) draw(known(d, r));
+        return;
+    }
+    if (w.type && elements && looks) c->array->elements->here(d);
     if (build) {
         for (int i = 0; i < w.count;) {  // each part up to a restart
             int end = i;
@@ -500,10 +658,10 @@ void draw(const Draw& w) {
             i = end + 1;
         }
         if (list.empty()) return;
-    } else if (from) {
+    } else if (from && !w.args) {
         // For Direct3D the highest number of 16 or 32 bits always is a restart in a strip.
         bool rewrite = size == 1 || !elements || reinterpret_cast<size_t>(w.at) % size || (restarts && restart != all_ones);
-        if (!rewrite && strip && !restarts && size == 2)
+        if (!rewrite && strip && !restarts && size == 2 && !elements->newer)
             for (int i = 0; i < w.count && !rewrite; ++i) rewrite = index(i) == 0xFFFF;
         if (rewrite || (restarts && !strip)) {
             list.reserve(w.count);
@@ -514,14 +672,7 @@ void draw(const Draw& w) {
             }
         }
     }
-    // Which vertices, for arrays that have to be copied.
     int low = w.first, high = w.first + w.count - 1;
-    bool copied = false;
-    for (const glsl::Variable& v : c->program->l.attributes) {
-        const Attribute& a = c->array->a[std::clamp(v.location, 0, 15)];
-        copied = copied || (a.on && (!a.buffer || format_of(a) == DXGI_FORMAT_UNKNOWN || a.stride % 4 || reinterpret_cast<size_t>(a.pointer) % 4 || a.stride > 2048 ||
-                                     a.integer != (v.type.base != glsl::Base::Float) || v.type.cols > 1));
-    }
     if (from && copied) {
         low = INT_MAX, high = 0;
         for (int i = 0; i < w.count; ++i)
@@ -534,12 +685,36 @@ void draw(const Draw& w) {
     const bool own_size = c->enabled(GL_PROGRAM_POINT_SIZE) && p.l.sized;
     if (!geometry && !c->feedback.on) widen = w.mode == GL_POINTS && (own_size || c->point_size > 1) ? kPoints : lines && c->line_width >= 1.5f ? kLines : kNothing;
     Values values;
-    values.first_vertex = w.type ? w.base : build ? 0 : w.first;
+    values.first_vertex = w.type ? w.base : w.first;
+    values.instance = int(w.instance), values.number = w.number, values.indirect_at = w.args ? int(w.args_at) + (w.type ? 12 : 8) : -1;
+    values.groups[0] = w.type != 0;  // arrays have no base vertex
+    values.turned = c->upper_left ? 1 : -1;
+    if (const bool back = !c->many_ports && c->depth_range[0] > c->depth_range[1]; c->zero_to_one) values.depth_from[0] = back ? -1 : 1, values.depth_from[1] = back ? 1 : 0;
+    else values.depth_from[0] = back ? -0.5f : 0.5f, values.depth_from[1] = 0.5f;
     values.size = widen == kPoints ? own_size ? 0 : c->point_size : roundf(c->line_width);
     for (int i = 0; i < 2; ++i) values.window[i] = float(std::max(c->viewport[2 + i], 1));
     for (int i = 0; i < 8; ++i) values.clip[i] = c->enabled(GL_CLIP_DISTANCE0 + GLenum(i));
     state(*c, d, targets, widen != kNothing);
     ID3D11DeviceContext& x = *d.context.get();
+    ID3D11UnorderedAccessView* written[64] = {};
+    ID3D11Buffer* args = w.args ? w.args->on_gpu(d, true) : nullptr;
+    const bool has_stores = !p.l.buffers.empty() || !p.l.images.empty();
+    const UINT writes = has_stores ? stores(*c, d, written) : 0;
+    // A buffer or texture that was made anew for this is another one now.
+    struct Unwritten {
+        Device& d;
+        Context& c;
+        bool on;
+        ~Unwritten() {
+            if (!on) return;
+            const Targets t = drawn_on(c, d);
+            d.context->OMSetRenderTargets(t.count, t.color, t.depth), stored(c);
+        }
+    } const unwritten{d, *c, writes != 0};
+    if (writes) {
+        const Targets now = drawn_on(*c, d);
+        x.OMSetRenderTargetsAndUnorderedAccessViews(UINT(p.l.first_written), now.color, now.depth, UINT(p.l.first_written), writes, written, nullptr);
+    }
     const bool swizzled = pictures(*c, d, &values);
     const Program::Shaders* shaders = shaders_of(d, p, swizzled);
     if (!shaders) return say("[pntgl] a program with turned textures: %s", p.log.c_str()), c->fail(GL_INVALID_OPERATION);
@@ -551,16 +726,54 @@ void draw(const Draw& w) {
     constants(*c, d, values, swizzled);
     if (!input(*c, d, w, low, high)) return;
     if (captures && !begin_capture(*c, d)) return c->fail(GL_INVALID_OPERATION);
+    std::vector<Draw> again;  // of the rest, those that need more than another call
+    bool done = false;
+    {
     struct Captured { ID3D11DeviceContext& x; bool on; ~Captured() { if (on) x.SOSetTargets(0, nullptr, nullptr); } } captured{x, captures};
+    if (args && p.asks_draw) {
+        ID3D11ShaderResourceView* v = static_cast<ID3D11ShaderResourceView*>(w.args->part(d, 0, 0, DXGI_FORMAT_UNKNOWN, 4, false));
+        x.VSSetShaderResources(glsl::kIndirectAt, 1, &v);
+    } else if (p.asks_draw) {
+        ID3D11ShaderResourceView* v = no_arguments(d);
+        x.VSSetShaderResources(glsl::kIndirectAt, 1, &v);
+    }
     if (!list.empty()) {
         const int at = indices.put(d, list.data(), UINT(list.size() * 4), 4);
         if (at < 0) return;
         x.IASetIndexBuffer(indices.buffer.get(), DXGI_FORMAT_R32_UINT, at);
-        x.DrawIndexedInstanced(UINT(list.size()), w.instances, 0, build && !from ? w.first : w.base, 0);
+        x.DrawIndexedInstanced(UINT(list.size()), w.instances, 0, build && !from ? w.first : w.base, w.instance);
     } else if (from) {
-        x.IASetIndexBuffer(c->array->elements->on_gpu(d), size == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, UINT(reinterpret_cast<size_t>(w.at)));
-        x.DrawIndexedInstanced(w.count, w.instances, 0, w.base, 0);
-    } else x.DrawInstanced(w.count, w.instances, w.first, 0);
+        const bool more = w.rest && !looks;
+        const UINT at = UINT(reinterpret_cast<size_t>(w.at));
+        x.IASetIndexBuffer(c->array->elements->on_gpu(d), size == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, more ? 0 : at);
+        if (args) x.DrawIndexedInstancedIndirect(args, UINT(w.args_at));
+        else x.DrawIndexedInstanced(w.count, w.instances, more ? at / size : 0, w.base, w.instance);
+        if (more) {
+            const bool scan = strip && !restarts && size == 2;
+            for (const Draw& r : *w.rest) {
+                if (!r.args && (r.count <= 0 || r.instances <= 0)) continue;
+                if (scan && !args) { again.push_back(r); continue; }
+                values.first_vertex = r.base, values.instance = int(r.instance), values.number = r.number, values.indirect_at = r.args ? int(r.args_at) + 12 : -1;
+                if (p.asks_draw) only_driver(d, values);
+                if (r.args) x.DrawIndexedInstancedIndirect(args, UINT(r.args_at));
+                else x.DrawIndexedInstanced(r.count, r.instances, UINT(reinterpret_cast<size_t>(r.at)) / size, r.base, r.instance);
+            }
+            done = true;
+        }
+    } else {
+        args ? x.DrawInstancedIndirect(args, UINT(w.args_at)) : x.DrawInstanced(w.count, w.instances, w.first, w.instance);
+        if (w.rest && !looks) {
+            for (const Draw& r : *w.rest) {
+                if (!r.args && (r.count <= 0 || r.instances <= 0)) continue;
+                values.first_vertex = r.first, values.instance = int(r.instance), values.number = r.number, values.indirect_at = r.args ? int(r.args_at) + 8 : -1;
+                if (p.asks_draw) only_driver(d, values);
+                r.args ? x.DrawInstancedIndirect(args, UINT(r.args_at)) : x.DrawInstanced(r.count, r.instances, r.first, r.instance);
+            }
+            done = true;
+        }
+    }
+    }
+    if (w.rest) for (const Draw& r : done ? again : *w.rest) draw(r);
 }
 
 namespace {
@@ -570,6 +783,12 @@ bool good(GLenum type) {
     if (Context* c = current()) c->fail(GL_INVALID_ENUM);
     return false;
 }
+void many(std::vector<Draw>& all) {
+    if (all.empty()) return;
+    const std::vector<Draw> rest(all.begin() + 1, all.end());
+    if (!rest.empty()) all[0].rest = &rest;
+    draw(all[0]);
+}
 void APIENTRY DrawArraysInstanced(GLenum mode, GLint first, GLsizei n, GLsizei instances) { draw({mode, first, n, 0, instances}); }
 void APIENTRY DrawArrays(GLenum mode, GLint first, GLsizei n) { DrawArraysInstanced(mode, first, n, 1); }
 void APIENTRY DrawElementsInstancedBaseVertex(GLenum mode, GLsizei n, GLenum type, const void* at, GLsizei instances, GLint base) { if (good(type)) draw({mode, 0, n, base, instances, at, type}); }
@@ -578,10 +797,64 @@ void APIENTRY DrawElementsBaseVertex(GLenum mode, GLsizei n, GLenum type, const 
 void APIENTRY DrawElements(GLenum mode, GLsizei n, GLenum type, const void* at) { DrawElementsInstancedBaseVertex(mode, n, type, at, 1, 0); }
 void APIENTRY DrawRangeElements(GLenum mode, GLuint, GLuint, GLsizei n, GLenum type, const void* at) { DrawElements(mode, n, type, at); }
 void APIENTRY DrawRangeElementsBaseVertex(GLenum mode, GLuint, GLuint, GLsizei n, GLenum type, const void* at, GLint base) { DrawElementsBaseVertex(mode, n, type, at, base); }
-void APIENTRY MultiDrawArrays(GLenum mode, const GLint* first, const GLsizei* n, GLsizei draws) { for (GLsizei i = 0; i < draws; ++i) DrawArrays(mode, first[i], n[i]); }
-void APIENTRY MultiDrawElements(GLenum mode, const GLsizei* n, GLenum type, const void* const* at, GLsizei draws) { for (GLsizei i = 0; i < draws; ++i) DrawElements(mode, n[i], type, at[i]); }
+void APIENTRY MultiDrawArrays(GLenum mode, const GLint* first, const GLsizei* n, GLsizei draws) {
+    std::vector<Draw> all;
+    for (GLsizei i = 0; i < draws; ++i) if (n[i] > 0) all.push_back({mode, first[i], n[i]}), all.back().number = i;
+    many(all);
+}
+void APIENTRY MultiDrawElements(GLenum mode, const GLsizei* n, GLenum type, const void* const* at, GLsizei draws) {
+    if (!good(type)) return;
+    std::vector<Draw> all;
+    for (GLsizei i = 0; i < draws; ++i) if (n[i] > 0) all.push_back({mode, 0, n[i], 0, 1, at[i], type}), all.back().number = i;
+    many(all);
+}
 void APIENTRY MultiDrawElementsBaseVertex(GLenum mode, const GLsizei* n, GLenum type, const void* const* at, GLsizei draws, const GLint* base) {
-    for (GLsizei i = 0; i < draws; ++i) DrawElementsBaseVertex(mode, n[i], type, at[i], base[i]);
+    if (!good(type)) return;
+    std::vector<Draw> all;
+    for (GLsizei i = 0; i < draws; ++i) if (n[i] > 0) all.push_back({mode, 0, n[i], base[i], 1, at[i], type}), all.back().number = i;
+    many(all);
+}
+void APIENTRY DrawArraysInstancedBaseInstance(GLenum mode, GLint first, GLsizei n, GLsizei instances, GLuint instance) { Draw w{mode, first, n, 0, instances}; w.instance = instance, draw(w); }
+void APIENTRY DrawElementsInstancedBaseVertexBaseInstance(GLenum mode, GLsizei n, GLenum type, const void* at, GLsizei instances, GLint base, GLuint instance) {
+    if (!good(type)) return;
+    Draw w{mode, 0, n, base, instances, at, type};
+    w.instance = instance, draw(w);
+}
+void APIENTRY DrawElementsInstancedBaseInstance(GLenum mode, GLsizei n, GLenum type, const void* at, GLsizei instances, GLuint instance) { DrawElementsInstancedBaseVertexBaseInstance(mode, n, type, at, instances, 0, instance); }
+void indirect(GLenum mode, GLenum type, const void* at, GLsizei draws, GLsizei stride) {
+    NEED(c);
+    const size_t size = type ? 20 : 16, step = stride ? size_t(stride) : size, from = reinterpret_cast<size_t>(at);
+    if (draws < 0 || stride < 0 || stride % 4) return c->fail(GL_INVALID_VALUE);
+    if (!draws) return;
+    Buffer* b = c->bound[GL_DRAW_INDIRECT_BUFFER].get();
+    if (b ? from % 4 || from + (draws - 1) * step + size > b->data.size() : c->core || !at) return c->fail(GL_INVALID_OPERATION);
+    std::vector<Draw> all;
+    for (GLsizei i = 0; i < draws; ++i) {
+        Draw w{mode, 0, 1, 0, 1, nullptr, type};
+        w.number = i;
+        if (b && b->newer) w.args = b, w.args_at = from + i * step;
+        else {
+            const u_char* p = (b ? b->data.data() + from : static_cast<const u_char*>(at)) + i * step;
+            w.count = read<int>(p), w.instances = read<int>(p + 4);
+            if (w.count <= 0 || w.instances <= 0) continue;
+            if (type) w.at = reinterpret_cast<const void*>(size_t(read<u_int>(p + 8)) * (type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : 4)), w.base = read<int>(p + 12), w.instance = read<u_int>(p + 16);
+            else w.first = read<int>(p + 8), w.instance = read<u_int>(p + 12);
+        }
+        all.push_back(w);
+    }
+    many(all);
+}
+void APIENTRY MultiDrawArraysIndirect(GLenum mode, const void* at, GLsizei draws, GLsizei stride) { indirect(mode, 0, at, draws, stride); }
+void APIENTRY MultiDrawElementsIndirect(GLenum mode, GLenum type, const void* at, GLsizei draws, GLsizei stride) { if (good(type)) indirect(mode, type, at, draws, stride); }
+void APIENTRY DrawArraysIndirect(GLenum mode, const void* at) { indirect(mode, 0, at, 1, 0); }
+void APIENTRY DrawElementsIndirect(GLenum mode, GLenum type, const void* at) { if (good(type)) indirect(mode, type, at, 1, 0); }
+void APIENTRY DispatchCompute(GLuint x, GLuint y, GLuint z) { NEED(c); x > 65535 || y > 65535 || z > 65535 ? c->fail(GL_INVALID_VALUE) : dispatch(x, y, z, nullptr, 0); }
+void APIENTRY DispatchComputeIndirect(GLintptr at) {
+    NEED(c);
+    Buffer* b = c->bound[GL_DISPATCH_INDIRECT_BUFFER].get();
+    if (at < 0 || at % 4) return c->fail(GL_INVALID_VALUE);
+    if (!b || size_t(at) + 12 > b->data.size()) return c->fail(GL_INVALID_OPERATION);
+    dispatch(0, 0, 0, b, size_t(at));
 }
 
 }  // namespace
@@ -592,7 +865,9 @@ void forget(Device& d) { d.last = nullptr, d.driver_constants_bound = false; }
 std::shared_ptr<VertexArray> kept(const VertexArray& a, int low, int high) {
     auto k = std::make_shared<VertexArray>(a);
     k->elements.reset();
+    Lock l(*Device::get());
     for (Attribute& t : k->a) {
+        if (t.on && t.buffer) t.buffer->here(*Device::get());
         if (!t.on || (!t.buffer && !t.pointer)) { t.on = false; continue; }
         const size_t size = size_t(bytes_of(t)), stride = t.stride ? size_t(t.stride) : size, step = (size + 3) & ~size_t(3), have = t.buffer ? t.buffer->data.size() : ~size_t(0) >> 1;
         auto b = std::make_shared<Buffer>();
@@ -638,6 +913,8 @@ const Entry draw_functions[] = {
     {"glDrawArrays", reinterpret_cast<PROC>(ListedDrawArrays)}, {"glDrawElements", reinterpret_cast<PROC>(ListedDrawElements)},
     F(DrawArraysInstanced), F(DrawElementsInstanced), F(DrawElementsBaseVertex), F(DrawElementsInstancedBaseVertex), F(DrawRangeElements),
     F(DrawRangeElementsBaseVertex), F(MultiDrawArrays), F(MultiDrawElements), F(MultiDrawElementsBaseVertex),
+    F(DrawArraysInstancedBaseInstance), F(DrawElementsInstancedBaseVertexBaseInstance), F(DrawElementsInstancedBaseInstance), F(MultiDrawArraysIndirect), F(MultiDrawElementsIndirect), F(DrawArraysIndirect), F(DrawElementsIndirect),
+    F(DispatchCompute), F(DispatchComputeIndirect),
 #undef F
     {}};
 

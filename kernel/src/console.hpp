@@ -6,7 +6,6 @@
 // IOCTL_CONDRV_ISSUE_USER_IO. We serve them directly, rendering to the host terminal
 // (UTF-8, VT sequences) and reading the host terminal for input.
 #include "file.hpp"
-#include "syscall.hpp"
 
 namespace pn {
 

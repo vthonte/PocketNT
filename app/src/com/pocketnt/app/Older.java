@@ -173,6 +173,21 @@ final class Older {
         return BEFORE_TWELVE ? Build.HARDWARE + " " + Build.BOARD : Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL;
     }
 
+    private static String ending(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_SIGNALED: return "a signal";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "ANDROID ENDED IT: MEMORY WAS SHORT";
+            case ApplicationExitInfo.REASON_CRASH: return "the app crashed";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "the app crashed in a library";
+            case ApplicationExitInfo.REASON_ANR: return "the app did not answer";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "ANDROID ENDED IT: IT USED TOO MUCH";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "what it needs has ended";
+            case ApplicationExitInfo.REASON_OTHER: return "the phone ended it";
+            case 16: return "an update";  // REASON_PACKAGE_UPDATED, of Android 14
+            default: return "?";
+        }
+    }
+
     /** How the app's own processes ended, but for those the user closed. Android 10 does not say. */
     static void ends(Context ctx, StringBuilder b) {
         if (TEN) return;
@@ -184,7 +199,10 @@ final class Older {
                 default:
             }
             b.append(new java.util.Date(e.getTimestamp()).toInstant()).append(" reason ").append(e.getReason())
-                    .append(", status ").append(e.getStatus()).append(", ").append(e.getDescription()).append('\n');
+                    .append(" (").append(ending(e.getReason())).append("), status ").append(e.getStatus()).append(", ").append(e.getDescription())
+                    .append(e.getImportance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE ? ", in use" : ", in the background")
+                    .append(e.getRss() > 0 ? ", " + (e.getRss() >> 10) + " MB without Windows' programs" : "")
+                    .append(e.getProcessName() == null || e.getProcessName().equals(ctx.getPackageName()) ? "" : ", " + e.getProcessName()).append('\n');
         }
     }
 

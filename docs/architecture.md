@@ -107,6 +107,13 @@ to be. What was not replaced traps, and the handler does its work.
 | The store of drivers: which packages there are. None of them runs | `nt/drivers.cpp` |
 | Services that start when a program looks for their interface | `nt/triggers.cpp` |
 
+**Security descriptors.** None is enforced; a program that reads one sees what Windows would give it. What a program sets
+with `NtSetSecurityObject` is kept beside the file, in an extended attribute of the host's, and reported back as given. A file no
+one gave a descriptor to gets one by where it is: the folders Windows and its programs live in belong to TrustedInstaller (the
+drive's own and what Windows' setup makes) or Administrators, with SYSTEM, Administrators and read/run for Users; a user's own
+folders (`C:\Users\…`) belong to that user, with SYSTEM, Administrators and the user; anything else is the user's and open to
+Everyone. A registry key keeps its descriptor with the key.
+
 **Waits.** One lock guards all signal states of a process. A thread that blocks registers a
 `Waiter` that says what for: objects, a completion port, or an alert to itself. A signal wakes
 only those it concerns. State shared with other processes is in the session, and a change there
@@ -166,7 +173,8 @@ into the process of an x64 program. System DLLs run in their x64 view, whose cod
 - Windows' service `XtaCache` compiles what was translated when a program ends, and keeps it in `C:\Windows\XtaCache` for the next
   start. It starts when a translated program looks for it, or with Windows once it has kept something. The compiler is to run in an
   app container, which only the firewall's services can register: they run then, on a driver that takes every rule and holds nothing up.
-  App containers do not isolate here;
+  App containers do not isolate here. A damaged file there is used all the same, so a program that fails in such code, or in the
+  translator, loses what was kept of it (`crash.cpp`);
 - the translator's ordered loads and stores need aligned addresses before ARMv8.4, and are a signal where x64 code has others. Where
   that happens often, `unaligned.cpp` puts a jump to a barrier and an ordinary access, in kept code too;
 - x64 programs may read and write at any address in an order that ARM64 only guarantees at aligned ones: such an access
@@ -298,7 +306,9 @@ beside the shell and not as the shell, because its taskbar is an app package.
 
 The audio library that Windows programs load, `pntaudio.dll`, is our own (`driver/audio`). It has WASAPI and
 the wave functions; DirectSound, XAudio2, Media Foundation, DirectShow and MCI are Microsoft's and work
-on top of them. A stream is a ring in the session's memory. `pntsound` (`driver/sound`), an Android
+on top of them. Programs get it for `MMDevAPI.dll` and for `winmmbase.dll`, whose other functions it passes on to
+Windows' own: winmm does not tell which endpoint a wave device is when the driver is not Windows'. A stream is a
+ring in the session's memory. `pntsound` (`driver/sound`), an Android
 program that the session's host starts when there is something to hear, mixes the rings into an AAudio
 stream and fills the rings of those that record. A program's event for a stream is set as its buffers run
 down, so nothing goes through system calls while it plays.
@@ -380,7 +390,7 @@ Known limits:
 - The GPU driver does not share textures between processes, has no pipeline statistics, counts
   stream output for stream 0 only, does not copy the stencil half of a depth buffer, and cannot
   read block formats back that the GPU lacks and that are unpacked on upload: BC6H and BC7 on PowerVR, also BC4 and BC5 on Xclipse,
-  all of them on Mali.
+  all of them on Mali, where BC1 is kept as ASTC.
 - Where a driver does not count what is streamed out (Mali-G76), `DrawAuto` draws nothing.
 
 ## The Android app

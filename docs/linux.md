@@ -14,7 +14,7 @@ It is the kernel of the Android app. The archives, `PocketNT-VERSION-linux-x64.t
 
 - A computer with an **ARM64 or x64 processor** and Linux with **memory pages of 4 KB**. `getconf PAGESIZE` has to say `4096`. Some systems for
   ARM64 use 16 or 64 KB; Windows cannot run there.
-- On x64, 32-bit programs need Linux 5.9 or newer and a processor with `fsgsbase` in `/proc/cpuinfo`, as nearly all of the last ten years have it.
+- On x64, 32-bit programs are faster with `fsgsbase` in `/proc/cpuinfo` (Linux 5.9 or newer). Without it they need a Linux with `modify_ldt`.
   It has been tried on Ubuntu 24.04 only.
 - For the desktop, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36), and X11 or Wayland.
 - For the GPU, a **Vulkan driver** of the system, as Mesa and NVIDIA have them. Without one the processor draws.
@@ -42,7 +42,7 @@ downloads and installs Windows with Microsoft Edge.
 ./pocketnt-desktop --menu          # adds PocketNT to the menu of your desktop; --no-menu removes it
 ```
 
-- **Size.** The desktop follows the window. Ctrl+Alt+Enter is for full screen, and back.
+- **Size.** The desktop follows the window. Ctrl+Alt+Enter is for full screen, and back; so is *Full screen* in the menu of PocketNT's icon in the system's tray.
 - **Clipboard.** Text goes both ways. Input methods work.
 - **Sound** goes through PipeWire, PulseAudio or ALSA, and programs can record.
 - **GPU.** Direct3D 10 and 11, OpenGL 3.3 and Vulkan draw with it. The driver is tried first; if it fails, the processor draws. `POCKETNT_GPU=0` in the

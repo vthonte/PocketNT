@@ -1,4 +1,5 @@
 formats: 1, some, and no more than Windows lists with its own: 1
+each of them can be asked about: 1, those of the driver are usable: 1, and one more is an error: 1
 a square made of a point: 40bfffff
 its corner: 40bfffff
 beside it: 000000ff
@@ -41,5 +42,6 @@ the rest: 00ff00ff
 depth: 0.25
 depths: 0
 matrices of matrices: 00ff00ff
+unusual shaders: ffffffff
 done: 0
 [exit 0]

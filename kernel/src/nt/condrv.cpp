@@ -253,13 +253,7 @@ NTSTATUS open_over(const Link& to, ConKind kind, Request q, const std::string& i
         return kDisconnected;
     }
     std::shared_ptr<Object> event;
-    if (r.event) {
-        SpecHandle h;
-        h.kind = 2;
-        h.cell = r.event;
-        std::vector<int> none;
-        event = ke::decode_object(h, none);
-    }
+    if (r.event) event = ke::receive_cell(r.event);
     if (!nt_success(r.status)) {
         ::close(fd);
         return r.status;
@@ -385,11 +379,7 @@ std::string condrv_encode(const File& f) {
     if (Server* s = server_of(f)) return std::string(24, '\0') + std::string(8, '\0') + s->name;
     Link* l = link_of(f);
     u64 v[4] = {l->process, l->object, l->server_pid, 0};
-    if (f.wait_on && f.wait_on->cell) {
-        ke::Guard g;
-        f.wait_on->cell->in_flight++;
-        v[3] = reinterpret_cast<u64>(f.wait_on->cell);
-    }
+    if (f.wait_on) v[3] = ke::send_cell(*f.wait_on);
     return std::string(reinterpret_cast<char*>(v), sizeof v) + l->name;
 }
 
@@ -407,13 +397,7 @@ void condrv_decode(File& f, const std::string& s) {
     l->process = v[0], l->object = v[1], l->server_pid = v[2];
     l->name = s.substr(sizeof v);
     f.state = l;
-    if (v[3]) {
-        SpecHandle h;
-        h.kind = 2;
-        h.cell = v[3];
-        std::vector<int> none;
-        f.wait_on = ke::decode_object(h, none);
-    }
+    if (v[3]) f.wait_on = ke::receive_cell(v[3]);
 }
 
 NTSTATUS condrv_transfer(File& f, u64 buf, u32 len, bool write, u64& done) {
@@ -499,11 +483,7 @@ static NTSTATUS complete(Server& s, const IoComplete& d) {
                 c->on_close = kCloseObject;
                 c->process = p.d.process;
                 c->object = d.info;
-                if (s.input_event && s.input_event->cell) {
-                    ke::Guard g;
-                    s.input_event->cell->in_flight++;
-                    r.event = reinterpret_cast<u64>(s.input_event->cell);
-                }
+                if (s.input_event) r.event = ke::send_cell(*s.input_event);
             }
         }
         r.output_size = static_cast<u32>(p.written);

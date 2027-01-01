@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 
@@ -145,6 +146,17 @@ NTSTATUS handle_api(u64 m) {
             u64 info = *gp<u64>(m + msg::Data + 8);
             u32 size = *gp<u32>(m + msg::Data + 0x10);
             if (server == 3 && info) return win32k::user_connect(info, size);  // the user server (winsrv)
+            return st::SUCCESS;
+        }
+        case 0x0001000C:    // basesrv SetProcessShutdownParam {level, flags}
+        case 0x0001000D: {  // basesrv GetProcessShutdownParam, the same
+            // When its turn comes as Windows ends. Nothing is ended in turns here, but a program can ask for what it has set, and SQL Server's
+            // engine stops unless it finds what every process begins with.
+            static std::atomic<u64> own{0x280};
+            const u64 at = m + msg::Data;
+            if (api == 0x0001000D) *gp<u64>(at) = own;
+            else if (*gp<u32>(at + 4) > 1) return static_cast<NTSTATUS>(0xC00002EB);  // other flags than SHUTDOWN_NORETRY: ERROR_SYSTEM_SHUTDOWN, as there
+            else own = *gp<u64>(at);
             return st::SUCCESS;
         }
         case 0x0001001E: {

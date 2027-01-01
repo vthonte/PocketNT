@@ -2,7 +2,6 @@ package com.pocketnt.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.widget.Toast;
@@ -50,7 +49,7 @@ final class Help {
         try {
             a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
             return true;
-        } catch (ActivityNotFoundException e) {
+        } catch (RuntimeException e) {
             Toast.makeText(a, a.getString(R.string.error_no_browser, page), Toast.LENGTH_LONG).show();
             return false;
         }
@@ -64,7 +63,7 @@ final class Help {
             i.setSelector(browser);
             a.startActivity(i);
             return true;
-        } catch (ActivityNotFoundException e) {
+        } catch (RuntimeException e) {  // a Huawei phone without one that fits throws an AndroidRuntimeException
             return open(a, page);
         }
     }

@@ -1,0 +1,16 @@
+small buffer: ok
+large buffer: ok
+capture loopback rejected: ok
+loopback render rejected: ok
+loopback stereo: ok
+loopback tone: ok
+click-free ramp: ok
+quiet piece: played
+piece louder than full scale: played
+piece up to 127.9 times full scale: played
+piece with 128 times full scale: silent
+piece of leftover memory: silent
+the 20 ms after such 10 ms of a piece: played
+quiet piece after it: played
+exit code 0
+[exit 0]

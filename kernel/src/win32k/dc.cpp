@@ -425,6 +425,15 @@ NTSYS(NtGdiSetBrushOrg) {
 
 // NtGdiGetDeviceCaps(hdc, index)
 NTSYS(NtGdiGetDeviceCaps) {
+    if (has_palette()) {  // DirectDraw sets one only where there is one
+        switch (c.arg32(1)) {
+        case 12: return 8;
+        case 38: return 0x7E99 | 0x100;  // RC_PALETTE
+        case 104: return 256;
+        case 106: return 20;  // NUMRESERVED
+        case 108: return 18;
+        }
+    }
     switch (c.arg32(1)) {
     case 0: return 0x4000;  // DRIVERVERSION
     case 2: return 1;     // TECHNOLOGY: DT_RASDISPLAY

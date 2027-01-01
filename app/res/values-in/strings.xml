@@ -125,6 +125,7 @@
     <string name="display_restart_about">Skala tampilan yang baru akan berlaku setelah Windows dimulai ulang.</string>
     <string name="bar_mouse">Mouse</string>
     <string name="bar_capture">Mouse dan touchpad khusus untuk Windows</string>
+    <string name="bar_keys">Keyboard fisik khusus untuk Windows</string>
     <string name="capture_on">Gestur tiga dan empat jari di touchpad serta tepi layar sekarang digunakan untuk Windows. Ketuk layar atau tombol menu di taskbar untuk mendapatkan kembali pointer.</string>
     <string name="capture_off">Mouse kembali digunakan bersama Android.</string>
     <string name="bar_own_window">Di jendela sendiri</string>

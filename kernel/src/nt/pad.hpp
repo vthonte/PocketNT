@@ -30,6 +30,8 @@ bool pad_open(const std::u16string& name, File& f);
 // \Device\DeviceApi\CMNotify: programs that want to hear of devices that come and go. Controllers are all that do.
 NTSTATUS cm_notify(File& f, u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& info);
 NTSTATUS pad_read(Call& c, const std::shared_ptr<File>& f, u64 to, u32 len);
+constexpr u32 kPadWait = 0x8000E3AC;
+NTSTATUS pad_wait(Call& c, const std::shared_ptr<File>& f, u64 to, u32 len);
 NTSTATUS pad_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& info);
 
 }  // namespace pn

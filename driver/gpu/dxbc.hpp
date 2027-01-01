@@ -112,10 +112,11 @@ struct Part {
 // 1, the indices; 2, the records; from 3 on the vertex buffers.
 bool merge(const Part& vertex, const Part* geometry, const Merge& k, std::vector<u32>& out, Merged& is, std::string& error);
 
-// SPIR-V 1.4 instead of 1.5, for Vulkan 1.1 with VK_KHR_spirv_1_4.
-void write_older();
+// SPIR-V 1.4 instead of 1.5, for Vulkan 1.1 with VK_KHR_spirv_1_4, or 1.3 for one without.
+void write_older(bool has_1_4);
 // Past the end of a typed buffer some GPUs read an alpha of one: shaders look for themselves then.
 void check_buffers();
+void any_image();         // images can be read whatever their format
 // How many texels fit in one view of a typed buffer: 2 to the power of this.
 void texels_in_view(u32 log2);
 // For a GPU where a pixel cannot be dropped and go on for its neighbours' sake: it ends there.

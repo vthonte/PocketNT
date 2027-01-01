@@ -67,9 +67,9 @@ final class ExternalKeyboard extends LinearLayout {
     }
 
     void colors(boolean light) {
-        pad.setTextColor(light ? 0xFF475C70 : 0xFF94A3B8);
-        GradientDrawable surface = round(light ? 0x99FFFFFF : 0x661B2A3D, 14);
-        surface.setStroke(dp(1), light ? 0xFFBCCCDC : 0xFF2B394F);
+        pad.setTextColor(light ? 0xFF5D5D5D : 0xFFA0A0A0);
+        GradientDrawable surface = round(light ? 0x99FFFFFF : 0x662B2B2B, 14);
+        surface.setStroke(dp(1), light ? 0xFFD0D0D0 : 0xFF3A3A3A);
         pad.setBackground(surface);
         for (Key key : keys) key.colors(light);
         if (soft != null) soft.refreshTheme();
@@ -264,9 +264,9 @@ final class ExternalKeyboard extends LinearLayout {
 
         void colors(boolean light) {
             boolean single = getText().length() == 1;
-            ink = light && vk != 13 ? 0xFF15283A : 0xFFF1F5F9;
-            color = vk == 13 ? 0xFF155D80 : light ? (single ? 0xFFFFFFFF : 0xFFCAD8E6)
-                    : (single ? 0xFF2C394C : 0xFF1C2839);
+            ink = light && vk != 13 ? 0xFF1B1B1B : 0xFFFFFFFF;
+            color = vk == 13 ? 0xFF0067C0 : light ? (single ? 0xFFFFFFFF : 0xFFE5E5E5)
+                    : (single ? 0xFF3B3B3B : 0xFF2B2B2B);
             if (!down) {
                 setTextColor(ink);
                 cap.setColor(color);
@@ -294,7 +294,7 @@ final class ExternalKeyboard extends LinearLayout {
                     held = down = true;
                     used = false;
                     setTextColor(0xFFFFFFFF);
-                    cap.setColor(0xFF0369A1);
+                    cap.setColor(0xFF0067C0);
                     setSelected(true);
                     if (!modifier) for (Key k : keys) if (k.modifier && k.down) k.used = true;
                     panel.screenKey(vk, true);

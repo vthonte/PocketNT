@@ -196,7 +196,9 @@ Rect menu_bar_rect(Window* w) {
 
 void menu_bar_paint(Painter& p, Window* w, const Rect& bar) {
     Menu* m = menu_of(w->menu);
-    p.fill(bar, 0xFFFFFF);
+    u32 ink = 0, gray = 0x6D6D6D, hot = 0;
+    const bool own = m && menu_ground(p, *m, bar, ink, gray, hot);
+    if (!own) p.fill(bar, 0xFFFFFF);
     if (!m) return;
     i32 ox = w->rect().left, oy = w->rect().top;
     lay_out(m, bar.left - ox, bar.top - oy, bar.right - ox);
@@ -204,18 +206,106 @@ void menu_bar_paint(Painter& p, Window* w, const Rect& bar) {
         const MenuItem& x = m->items[i];
         if (x.separator()) continue;
         Rect r = offset(x.rc, ox, oy);
-        if (m->hot == static_cast<i32>(i)) {
+        if (own && m->hot == static_cast<i32>(i)) {
+            p.fill(r, hot, bar);
+        } else if (m->hot == static_cast<i32>(i)) {
             p.fill(r, 0x99D1FF, bar);
             p.fill(Rect{r.left + 1, r.top + 1, r.right - 1, r.bottom - 1}, 0xCCE8FF, bar);
         }
         int mark;
         std::u16string s = item_label(x, &mark);
-        u32 px = (x.state & MFS_GRAYED) || !w->nc_active ? 0x6D6D6D : 0;
+        u32 px = (x.state & MFS_GRAYED) || !w->nc_active ? gray : ink;
         p.text(intersect(r, bar), r.left + dp(7), r.top + dp(2), s, px);
         if (m->hot >= 0 && mark >= 0) {  // underlined while the menu is in use
             const Rect u = p.letter(s, mark, false);
             p.fill(Rect{r.left + dp(7) + u.left, r.top + dp(16), r.left + dp(7) + u.right, r.top + dp(17)}, px, bar);
         }
+    }
+}
+
+// A program with a dark look of its own paints the menu bar too: Windows tells it to with two messages that are in no header, one for the ground
+// and one for each item. Who does not know them leaves them to DefWindowProc. Only windows that asked for a dark caption get them here.
+void menu_bar_by_program(Call& c, Window* w) {
+    if (!w || w->dead || w->bar_asked || w->child() || !w->menu || w->pid != current_pid()) return;
+    if (!w->dark) {
+        if (w->bar_own) {
+            w->bar_own = false;
+            Painter p(w);
+            menu_bar_paint(p, w, menu_bar_rect(w));
+        }
+        return;
+    }
+    const u64 h = w->hwnd, menu = w->menu;
+    Menu* m = menu_of(menu);
+    const Rect bar = menu_bar_rect(w);
+    if (!m || bar.empty() || (w->style() & WS_MINIMIZE) || !really_visible(w)) return;
+    struct Bar { u64 menu, dc; u32 flags, pad; };
+    struct Item {
+        u32 type, ctl, id, action, state, pad;
+        u64 item, dc;
+        Rect rc;
+        u64 data;
+        Bar bar;
+        i32 position, sizes[8], widths[4];
+        u32 widest;
+    };
+    static_assert(sizeof(Item) == 144);
+    const i32 ox = w->rect().left, oy = w->rect().top;
+    const u64 hdc = window_dc(w, true);
+    auto d = dc_get(hdc);
+    if (!d) return release_dc(hdc);
+    d->region = {offset(bar, -ox, -oy)};
+    d->has_region = true;
+    d->layout = ~0ull;
+    // Points along its top: whether one of them changes tells whether the program painted. A program can leave out a part for buttons of its own.
+    constexpr u32 kMark = 0xFEFFFE;
+    constexpr int kMarks = 8;
+    u32 under[kMarks];
+    auto mark = [&](int i) { const i32 x = bar.right - 1 - bar.width() * i / kMarks; return Rect{x, bar.top, x + 1, bar.top + 1}; };
+    {
+        Painter p(w);
+        for (int i = 0; i < kMarks; ++i) under[i] = p.at(mark(i).left, bar.top);
+        for (int i = 0; i < kMarks; ++i) p.fill(mark(i), kMark);
+    }
+    w->bar_asked = true;
+    HeapBlock b(sizeof(Item));
+    auto told = [&](u32 msg, const void* what, size_t n) {
+        std::memcpy(gp<void>(b.p), what, n);
+        send_message(c, w, msg, 0, b.p);
+        w = window(h);
+        m = w && !w->dead && w->menu == menu ? menu_of(menu) : nullptr;
+        return m != nullptr;
+    };
+    const Bar all{menu, hdc, 0xA00, 0};
+    bool there = told(0x91 /*WM_UAHDRAWMENU*/, &all, sizeof all), own = false;
+    if (there) {
+        {
+            Painter p(w);
+            for (int i = 0; i < kMarks; ++i) {
+                if (p.at(mark(i).left, bar.top) != kMark) own = true;
+                else p.fill(mark(i), under[i]);
+            }
+        }
+        for (size_t i = 0; there && own && i < m->items.size(); ++i) {
+            const MenuItem& x = m->items[i];
+            if (x.separator()) continue;
+            Item it{};
+            it.type = 1, it.id = x.sub ? static_cast<u32>(x.sub) : x.id, it.action = 1;
+            it.state = (m->hot == static_cast<i32>(i) ? 1 : 0) | ((x.state & MFS_GRAYED) ? 6 : 0) | (w->nc_active ? 0 : 0x80) | (m->hot >= 0 ? 0 : 0x100);
+            it.item = menu, it.dc = hdc, it.rc = x.rc, it.data = x.data, it.bar = all;
+            it.position = static_cast<i32>(i);
+            it.sizes[0] = x.rc.width(), it.sizes[1] = x.rc.height();
+            there = told(0x92 /*WM_UAHDRAWMENUITEM*/, &it, sizeof it);
+        }
+    }
+    release_dc(hdc);
+    if (!w || w->dead) return;
+    w->bar_asked = false;
+    if (own != w->bar_own || !own) {
+        w->bar_own = own;
+        if (own) return;
+        Painter p(w);
+        menu_bar_paint(p, w, menu_bar_rect(w));
     }
 }
 
@@ -474,6 +564,7 @@ NTSYS(NtUserHiliteMenuItem) {
     if (!w || !m || !find_menu_item(m, c.arg32(2), (c.arg32(3) & 0x400) != 0, &owner, &at)) return 0;
     owner->hot = (c.arg32(3) & 0x80) ? static_cast<i32>(at) : -1;
     draw_frame(w);
+    menu_bar_by_program(c, w);
     return 1;
 }
 

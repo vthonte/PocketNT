@@ -205,6 +205,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
     case 0x85:  // WM_NCPAINT
         w->frame_ours = true;
         draw_frame(w);
+        menu_bar_by_program(c, w);
         return 0;
     case 0x86:  // WM_NCACTIVATE
         if (w->top_level() && w->nc_active != (wp != 0)) damage(w);
@@ -215,6 +216,7 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
         // With -1 the program draws its frame itself; what DWM draws changes all the same.
         if (w->glass) redraw_title(w);
         else draw_frame(w);
+        menu_bar_by_program(c, w);
         return 1;
     case 0x7f:  // WM_GETICON
         return wp == 1 ? w->icon : w->icon_small;
@@ -564,6 +566,8 @@ NTSYS(NtUserMessageCall) {
     u64 wp = c.arg(2), lp = c.arg(3), result_info = c.arg(4);
     u32 type = c.arg32(5);
     bool ansi = c.arg32(6) != 0;
+    // What SendMessage and SendMessageTimeout send to HWND_BROADCAST comes as this type, to the desktop's window.
+    if (type == 0x2B2 && hwnd == desktop()->hwnd) hwnd = 0xFFFF, type = 0x2B3;
     // SendMessageTimeout's {u32 flags, timeout; u64 done@8, result@0x10}
     u32 timeout = 0;
     bool unless_hung = false;

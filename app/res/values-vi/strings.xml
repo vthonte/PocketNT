@@ -124,6 +124,7 @@
     <string name="display_restart_about">Tỷ lệ hiển thị mới sẽ có hiệu lực sau khi Windows khởi động lại.</string>
     <string name="bar_mouse">Chuột</string>
     <string name="bar_capture">Chỉ dùng chuột và bàn di chuột cho Windows</string>
+    <string name="bar_keys">Chỉ dùng bàn phím vật lý cho Windows</string>
     <string name="capture_on">Thao tác ba và bốn ngón trên bàn di chuột cùng các cạnh màn hình giờ chỉ dành cho Windows. Để lấy lại con trỏ, hãy nhấn vào màn hình hoặc nút trình đơn trên thanh tác vụ.</string>
     <string name="capture_off">Chuột đã được dùng chung với Android trở lại.</string>
     <string name="bar_own_window">Cửa sổ riêng</string>

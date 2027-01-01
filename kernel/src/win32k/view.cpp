@@ -80,6 +80,10 @@ void resize_screen(i32 w, i32 h, u32 dpi) {
     for (Window* k = desktop()->first_child(); k; k = k->next()) {
         if (k->server_proc) continue;
         if (scaled && !k->previous_dpi) k->previous_dpi = before;
+        // Nobody is to see the taskbar, Start and the like as they were on the old screen, or with a part that is still blank: the next
+        // picture comes when their thread has nothing left to do. One that is stuck does not stop it for long.
+        if (k->visible() && k->cls && str(k->cls->name) == u"Shell_TrayWnd")
+            if (Queue* q = find_queue(k->tid); q && !q->arranges) q->arranges = true, d.not_before = now_ms() + 200;
         fit_later(k);
         if (scaled) post_message(k, 0x1A /*WM_SETTINGCHANGE*/, 0, 0);
         post_message(k, 0x7E /*WM_DISPLAYCHANGE*/, d.mode_bits, u64(u32(w & 0xFFFF) | u32(h) << 16));
@@ -95,9 +99,9 @@ std::vector<ScreenMode> screen_modes() {
     for (auto [mw, mh] : {std::pair{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 1024}, {1366, 768}, {1600, 900}, {1920, 1080}}) {
         // The first three always: there are programs that go no lower, and the picture can also be made smaller.
         if ((mw > 1024 && (mw > w || mh > h)) || (mw == w && mh == h)) continue;
-        for (u32 bits : {16u, 32u}) out.push_back({mw, mh, bits});
+        for (u32 bits : {8u, 16u, 32u}) out.push_back({mw, mh, bits});
     }
-    for (u32 bits : {16u, 32u}) out.push_back({w, h, bits});
+    for (u32 bits : {8u, 16u, 32u}) out.push_back({w, h, bits});
     return out;
 }
 
@@ -222,13 +226,15 @@ void fit_window(Call& c, Window* w) {
         if (w->dead) return;
     }
     if (!w->visible() || (w->style() & WS_MINIMIZE) || of_shell(w)) return;
+    if (fills_screen(w)) return;
     if (w->style() & WS_MAXIMIZE) {
         MinMaxInfo mm = min_max_info(c, w);
         if (!w->dead) set_window_pos(c, w, 0, mm.max_pos[0], mm.max_pos[1], mm.max_size[0], mm.max_size[1], 0x14);
     } else if (Rect to = w->rect(); (main_window(w) || dialog_of(w)) && fit_screen(w, to)) {
         set_window_pos(c, w, 0, to.left, to.top, to.width(), to.height(), 0x14);
     } else if (main_window(w)) {  // its caption within reach
-        const Rect r = w->rect(), work = work_area();
+        // One without a caption may lie beside and under the taskbar, as a game does that has the screen to itself.
+        const Rect r = w->rect(), work = w->style() & (WS_CAPTION | WS_THICKFRAME) ? work_area() : desktop()->rect();
         const i32 x = std::max(work.left, std::min(r.left, work.right - r.width()));
         const i32 y = std::max(work.top, std::min(r.top, work.bottom - r.height()));
         if (x != r.left || y != r.top) set_window_pos(c, w, 0, x, y, 0, 0, 0x15);

@@ -142,6 +142,7 @@
     <string name="display_restart_about">La nuova scala verrà applicata al riavvio di Windows.</string>
     <string name="bar_mouse">Mouse</string>
     <string name="bar_capture">Mouse e touchpad solo per Windows</string>
+    <string name="bar_keys">Tastiera fisica solo per Windows</string>
     <string name="capture_on">I gesti con tre e quattro dita sul touchpad e i bordi dello schermo ora sono riservati a Windows. Tocca lo schermo o il pulsante del menu sulla barra delle applicazioni per riavere il puntatore.</string>
     <string name="capture_off">Il mouse è di nuovo condiviso con Android.</string>
     <string name="bar_own_window">Finestra separata</string>

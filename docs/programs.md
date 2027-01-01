@@ -12,8 +12,8 @@ On computers, which are in beta, there is no list of its own yet. Most of these 
 
 ## With one tap
 
-**Get programs** in the menu installs the basics, Google Chrome, VLC, Notepad++ and 7-Zip, and as an everyday tool Everything, which finds files
-by their name. The app downloads each from its maker's own site and unpacks it inside Windows ([get.cmd](../app/res/raw/get.cmd)), so a 32-bit installer is no obstacle, and puts it on
+**Get programs** in the menu installs the basics, Google Chrome, VLC, Notepad++ and 7-Zip, and as everyday tools Everything, which finds files
+by their name, and from 0.5.7 on OpenSSH, whose `ssh`, `scp` and `sftp` then work in every Command Prompt. The app downloads each from its maker's own site and unpacks it inside Windows ([get.cmd](../app/res/raw/get.cmd)), so a 32-bit installer is no obstacle, and puts it on
 the desktop and in Start. It is the newest version: Google has it always at the same address, and for the others the lists of
 [Scoop](https://scoop.sh), a package manager for Windows, have the address of the maker's file for ARM64 and its SHA-256. Without them the app
 takes the version it knows. Nothing installed this way updates itself: install it again for a newer one.
@@ -52,6 +52,10 @@ takes the version it knows. Nothing installed this way updates itself: install i
 | [mGBA](https://mgba.io/) | 0.11.0 | the 64-bit archive, from 0.3.0 on. Tried with a small program of our own, not with a game |
 | [DOSBox-X](https://dosbox-x.com/) | 2026.12.01 | the ARM64 zip. It asks for a folder first |
 | [Godot](https://godotengine.org/) | 4.8 | the ARM64 zip. Its project manager was tried |
+| [Blender](https://www.blender.org/) | 4.5.18 LTS | the ARM64 zip, from 0.6.0 on. Its scene can be seen and turned on the GPU, in the solid view and on a Pixel 10 Pro in the material preview. Rendering a picture was **not tried** |
+| [OBS Studio](https://obsproject.com/) | 33.1.0 | the ARM64 zip, from 0.6.0 on. Its window opens. Recording was **not tried** |
+| [PPSSPP](https://www.ppsspp.org/) | 2.0.2 | the ARM64 zip, from 0.6.0 on. Its menu opens. No game was tried |
+| [Audacity](https://www.audacityteam.org/) | 4.0.2 | the ARM64 7z. Its window opens |
 | [Zen](https://zen-browser.app/) | 1.28b | the ARM64 installer, as for Firefox: see [below](#installers) |
 | [PicView](https://picview.org/) | 5.3.1 | the ARM64 zip. Its window opens, **but the picture stays gray** |
 | [Google Chrome](https://www.google.com/chrome/) | the newest | *Get programs* in the menu, with one tap, or Chrome's own installer |
@@ -123,6 +127,7 @@ version where there is one: it starts faster and needs less memory.
 | Program | What to get | Tried |
 | --- | --- | --- |
 | [LibreOffice](https://www.libreoffice.org/) 26.8.4 | the x64 MSI. Takes about 17 minutes to install | the same test as for ARM64: texts, sheets, slides, drawings |
+| [Blender](https://www.blender.org/) 3.6.23 LTS | the x64 zip, from 0.5.7 on | opens on the GPU of a Pixel 10 Pro; its scene can be turned and changed. Rendering a picture was **not tried**. Newer versions want OpenGL 4.3 or Vulkan, which are not there yet ([#713](https://github.com/everettjf/PocketNT/issues/713)) |
 | [Audacity](https://www.audacityteam.org/) 4.0.2 | the x64 zip | opens and plays a sound file |
 | [Obsidian](https://obsidian.md/) 1.16.2 | the installer, with 7-Zip: `app-64.7z` inside it | opens a vault, notes and the graph |
 | [qBittorrent](https://www.qbittorrent.org/) 5.3.2 | the x64 installer, with 7-Zip | its window opens |
@@ -147,7 +152,7 @@ version where there is one: it starts faster and needs less memory.
 | [LINE](https://line.me/) 26.7 | its installer | installs, and shows its sign-in with the QR code, since 0.2.7. We did not sign in, so what comes after is **not tried** |
 | [Visual C++ libraries](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) | Microsoft's `vc_redist.x64.exe` | installs |
 | [Laragon](https://laragon.org/) 8.11.0 | the portable zip | its window and menu, since 0.2.11. Apache with PHP starts and shows its page in Edge. MySQL was **not tried** |
-| [MetaTrader 5](https://www.metatrader5.com/) | its installer | installs; charts and lists, with scroll bars since 0.2.11. We did not sign in, so trading is **not tried** |
+| [MetaTrader 5](https://www.metatrader5.com/) | its installer | installs; charts and lists, with scroll bars since 0.2.11. We did not sign in; a user did, and orders on a demo account work ([#1033](https://github.com/everettjf/PocketNT/issues/1033)) |
 | [PotPlayer](https://potplayer.daum.net/) | the 64-bit installer | plays video in the right colours, since 0.2.11 |
 | [ShareX](https://getsharex.com/) 22.5.0 | the portable x64 zip | captures a region of the screen, since 0.2.11 |
 | [WinRust](https://github.com/HuhDept/WinRust) 0.9.0 | its installer | a desktop of its own: taskbar, Start and file manager work. Its file search **does not get installed**: it needs the Task Scheduler |
@@ -207,6 +212,10 @@ A program for .NET that does not bring it asks for it. Microsoft's installers ar
 *Binaries* for *Arm64* of the .NET Desktop Runtime **and** of the .NET Runtime from
 [Microsoft](https://dotnet.microsoft.com/download/dotnet), and unpack both into `C:\Program Files\dotnet`. .NET Framework 4.8 comes with
 Windows.
+
+A program that brings Harmony 2.4.2 (`0Harmony.dll`) ends at its start with *The runtime's Abi field is not set*: that version does not know the .NET Framework of ARM64,
+so the same can happen on any Windows PC with ARM. Harmony 2.4.3 does. A user got iikoOffice to its sign-in with a **copy** of its folder in which only this file was
+replaced by the one from [Lib.Harmony 2.4.3](https://www.nuget.org/packages/Lib.Harmony/2.4.3) ([#1041](https://github.com/everettjf/PocketNT/issues/1041)). The better way is an update from the program's maker.
 
 ### Visual C++ libraries
 

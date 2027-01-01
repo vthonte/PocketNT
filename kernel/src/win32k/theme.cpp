@@ -158,7 +158,7 @@ void mirror(Dc& from, NineGrid& n) {
     turned->width = r.width();
     turned->height = r.height();
     turned->bpp = 32;
-    turned->pixels.resize(size_t(r.width()) * r.height());
+    turned->pixels = Pixels(size_t(r.width()) * r.height());
     for (i32 y = 0; y < r.height(); ++y) {
         const u32* in = from.surface->row(r.top + y) + r.left;
         std::reverse_copy(in, in + r.width(), turned->row(y));

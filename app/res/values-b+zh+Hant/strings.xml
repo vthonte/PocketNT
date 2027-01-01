@@ -124,6 +124,7 @@
     <string name="display_restart_about">新的縮放比例會在 Windows 重新啟動後生效。</string>
     <string name="bar_mouse">滑鼠</string>
     <string name="bar_capture">滑鼠和觸控板僅供 Windows 使用</string>
+    <string name="bar_keys">實體鍵盤僅供 Windows 使用</string>
     <string name="capture_on">觸控板的三指和四指手勢以及螢幕邊緣，現在都僅供 Windows 使用。輕觸螢幕或工作列的選單按鈕，即可取回指標。</string>
     <string name="capture_off">滑鼠已恢復與 Android 共用。</string>
     <string name="bar_own_window">獨立視窗</string>

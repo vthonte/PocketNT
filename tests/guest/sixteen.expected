@@ -1,0 +1,12 @@
+the display's changes are counted: 1
+R5G6B5: text 1, seen 1, the ground around it stays 1, a colour fc00, read back 0081ff
+it ends: 00000000
+X1R5G5B5: text 1, seen 1, the ground around it stays 1, a colour 7e00, read back 0083ff
+it ends: 00000000
+A1R5G5B5: text 1, seen 1, the ground around it stays 1, a colour 7e00, read back 0083ff
+it ends: 00000000
+in turn: statistics are answered: 10, media 1, output 0
+copied: statistics are answered: 10, media 1, output 0
+full screen: statistics are answered: 10, media 1, output 0
+copied in full screen: statistics are answered: 10, media 1, output 0
+[exit 0]

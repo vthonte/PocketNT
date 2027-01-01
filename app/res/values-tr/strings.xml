@@ -142,6 +142,7 @@
     <string name="display_restart_about">Yeni görüntü ölçeği Windows yeniden başlatıldığında geçerli olur.</string>
     <string name="bar_mouse">Fare</string>
     <string name="bar_capture">Fare ve dokunmatik yüzeyi yalnızca Windows için kullan</string>
+    <string name="bar_keys">Fiziksel klavyeyi yalnızca Windows için kullan</string>
     <string name="capture_on">Dokunmatik yüzeydeki üç ve dört parmak hareketleri ile ekran kenarları artık Windows\'a gider. İmleci geri almak için ekrana veya görev çubuğundaki menü düğmesine dokunun.</string>
     <string name="capture_off">Fare yeniden Android ile paylaşılıyor.</string>
     <string name="bar_own_window">Ayrı pencere</string>

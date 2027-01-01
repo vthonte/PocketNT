@@ -142,6 +142,7 @@
     <string name="display_restart_about">Windows রিস্টার্ট হলে নতুন ডিসপ্লে স্কেল কার্যকর হবে।</string>
     <string name="bar_mouse">মাউস</string>
     <string name="bar_capture">মাউস ও ট্র্যাকপ্যাড শুধু Windows-এর জন্য</string>
+    <string name="bar_keys">ফিজিক্যাল কীবোর্ড শুধু Windows-এর জন্য</string>
     <string name="capture_on">ট্র্যাকপ্যাডে তিন ও চার আঙুলের জেসচার এবং স্ক্রিনের প্রান্তগুলি এখন Windows-এর জন্য। পয়েন্টার ফিরে পেতে স্ক্রিনে বা টাস্কবারের মেনু বোতামে ট্যাপ করুন।</string>
     <string name="capture_off">মাউস এখন আবার Android-এর সঙ্গেও কাজ করবে।</string>
     <string name="bar_own_window">আলাদা উইন্ডোতে খুলুন</string>

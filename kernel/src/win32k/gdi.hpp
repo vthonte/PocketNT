@@ -6,9 +6,11 @@
 // rotated and xored with the cookie NtGdiInit2 returned. A DC's user attributes (DC_ATTR)
 // hold its current objects, colours and modes, which gdi32 changes without calling in.
 #pragma once
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <vector>
 
 #include "internal.hpp"
@@ -36,18 +38,43 @@ struct GdiObject {
     bool stock = false;
 };
 
+// The pixels of a bitmap, 0 at first. calloc gets the zeros of a large one from the system where it can, without writing
+// them. Then it takes no memory where nothing is drawn.
+class Pixels {
+    struct Free {
+        void operator()(u32* p) const { std::free(p); }
+    };
+    std::unique_ptr<u32[], Free> p_;
+
+public:
+    Pixels() = default;
+    explicit Pixels(size_t n) : p_(n ? static_cast<u32*>(std::calloc(n, sizeof(u32))) : nullptr) {
+        if (n && !p_) throw std::bad_alloc();
+    }
+    bool empty() const { return !p_; }
+    u32* data() const { return p_.get(); }
+    u32& operator[](size_t i) const { return p_[i]; }
+};
+
 // Pixels are 32-bit BGRX, top-down, whatever the bitmap's nominal format.
+// A bitmap may be as long as it likes, for what matters is how much there is of it: an image list is one column of 128
+// pictures, which with large ones on a sharp screen is more than 16384 lines.
+inline bool bitmap_fits(i32 w, i32 h) {
+    return w > 0 && h > 0 && w <= 0x100000 && h <= 0x100000 && u64(w) * u64(h) <= u64(16384) * 16384;
+}
+
 struct Bitmap : GdiObject {
     Bitmap() : GdiObject(GDI_BITMAP) {}
     i32 width = 0, height = 0;
     u16 bpp = 32, planes = 1;
-    std::vector<u32> pixels;
+    Pixels pixels;
     u32* external = nullptr;  // pixels kept elsewhere: a window's surface
     // A DIB section: its pixels are the program's memory. 32-bit ones are drawn on in place;
     // others through `pixels`, read (load) before and written back (store) after.
     u64 dib_bits = 0;
     u32 dib_stride = 0;  // bytes
     bool bottom_up = false, shadow = false;
+    bool keeps = false;  // 16 bits with one of alpha: a pixel whose colour stays keeps it
     std::vector<u32> colors;  // of an indexed DIB, as pixels
     u32 masks[3] = {0x7C00, 0x3E0, 0x1F};
     // What else GetObject says of it.
@@ -98,6 +125,8 @@ struct Palette : GdiObject {
     Palette() : GdiObject(GDI_PALETTE) {}
     std::vector<u32> entries;
 };
+bool has_palette();                       // whether the screen has one, for this program
+std::array<u32, 256> screen_palette();    // its colours, 0xFFRRGGBB
 
 struct Dc : GdiObject {
     Dc() : GdiObject(GDI_DC) {}
@@ -129,6 +158,7 @@ struct Dc : GdiObject {
     bool memory = false;
     u64 bitmap = 0;  // selected bitmap of a memory DC
     u64 font = 0;    // selected font
+    u64 palette = 0; // selected palette, only where the screen has one
     float world[6] = {1, 0, 0, 1, 0, 0};  // XFORM; its translation moves what is drawn, its scale sizes text
     struct Saved {
         std::vector<u8> attr;

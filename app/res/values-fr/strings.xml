@@ -142,6 +142,7 @@
     <string name="display_restart_about">La nouvelle échelle sera appliquée au redémarrage de Windows.</string>
     <string name="bar_mouse">Souris</string>
     <string name="bar_capture">Souris et pavé tactile pour Windows seulement</string>
+    <string name="bar_keys">Clavier physique pour Windows seulement</string>
     <string name="capture_on">Les gestes à trois et quatre doigts sur le pavé tactile et les bords de l\'écran sont maintenant réservés à Windows. Touchez l\'écran ou le bouton de menu de la barre des tâches pour récupérer le pointeur.</string>
     <string name="capture_off">La souris est de nouveau partagée avec Android.</string>
     <string name="bar_own_window">Fenêtre séparée</string>

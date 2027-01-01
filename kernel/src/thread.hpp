@@ -5,7 +5,6 @@
 // reads the number of the Windows service from the `svc` instruction (ARM64) or from rax (x64)
 // and dispatches it.
 #pragma once
-#include <signal.h>
 #include <ucontext.h>
 
 #include <atomic>

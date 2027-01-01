@@ -8,7 +8,7 @@
 using Handle = void*;
 using H = uint64_t;
 
-// The triangle of driver/vulkan/triangle.cpp, made by our own SPIR-V writer: its corners are (-0.6, 0.6), (0.6, 0.6), (0, -0.6), and it is red.
+// A triangle, made by our own SPIR-V writer: its corners are (-0.6, 0.6), (0.6, 0.6), (0, -0.6), and it is red.
 static const uint32_t kVertex[] = {
     0x7230203, 0x10000, 0x0, 0x1c, 0x0, 0x20011, 0x1, 0x6000b, 0x1, 0x4c534c47, 0x6474732e, 0x3035342e, 0x0, 0x3000e, 0x0, 0x1,
     0x7000f, 0x0, 0xc, 0x6e69616d, 0x0, 0x8, 0xa, 0x40047, 0x8, 0xb, 0x2a, 0x40047, 0xa, 0xb, 0x0, 0x20013,
@@ -143,7 +143,14 @@ int main() {
     if (call("vkCreateInstance", nullptr, nullptr, &instance) || call("vkEnumeratePhysicalDevices", instance, &n, gpus) || !n)
         return std::puts("gpu: none"), 0;
     call("vkGetPhysicalDeviceMemoryProperties", gpus[0], &g_types);
-    show("device", call("vkCreateDevice", gpus[0], nullptr, nullptr, &g_device));
+    // One queue, and nothing else.
+    const float first = 1;
+    struct { uint32_t type; const void* next; uint32_t flags, family, count; const float* order; } queue{2, nullptr, 0, 0, 1, &first};
+    struct {
+        uint32_t type; const void* next; uint32_t flags, queues; const void* queue; uint32_t layers; const void* layer; uint32_t more; const void* names;
+        const void* features;
+    } made{3, nullptr, 0, 1, &queue, 0, nullptr, 0, nullptr, nullptr};
+    show("device", call("vkCreateDevice", gpus[0], &made, nullptr, &g_device));
     if (!g_device) return 2;
     call("vkGetDeviceQueue", g_device, 0u, 0u, &g_queue);
     show("queue", g_queue != nullptr);
@@ -214,8 +221,6 @@ int main() {
     show("mapped", call("vkMapMemory", g_device, memory[0], uint64_t{0}, kAll, 0u, &p));
     if (!p) return 3;
     std::memset(p, 7, kAll);
-    void* twice = nullptr;
-    show("mapped twice", call("vkMapMemory", g_device, memory[0], uint64_t{0}, kAll, 0u, &twice) < 0);
     call("vkUnmapMemory", g_device, memory[0]);
     show("picture copied", submit(commands, fence, [&] {
         ImageCopy copies[2] = {{0, 0, 0, 1, 0, 0, 1, 0, 0, 0, kSize, kSize, 1}, {kPart, 40, 0, 1, 0, 0, 1, 28, 32, 0, 16, 8, 1}};
@@ -239,7 +244,6 @@ int main() {
     call("vkUnmapMemory", g_device, memory[1]);
 
     call("vkDestroyCommandPool", g_device, pool, nullptr);  // and its commands
-    show("commands that are gone", submit(commands, fence, [] {}) < 0);
     call("vkDestroyPipeline", g_device, pipeline, nullptr);
     call("vkDestroyFramebuffer", g_device, frame, nullptr);
     call("vkDestroyDevice", g_device, nullptr);  // with the rest still there

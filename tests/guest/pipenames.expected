@@ -13,4 +13,11 @@ own: \PntNames.Three
 inherited: \PntNames.Three
 a second instance: 1, message mode 1, sent 1, received 1 stop
 child: 0
+the server: 0 O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019b;;;WD)
+the client: 0 O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019b;;;WD)
+the second instance: 0 O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019b;;;WD)
+another process: 0 O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019b;;;WD)
+set: 0
+the client: 0 O:BAD:AR(A;;FA;;;AU)
+made again without one: 0 O:S-1-5-21-1385281523-3014575127-2380912836-1000D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1385281523-3014575127-2380912836-1000)(A;;FR;;;WD)(A;;FR;;;AN)
 [exit 0]

@@ -9,7 +9,7 @@
 // The others are private, a directory next to the program with a manifest that lists its DLLs, or shared: installers
 // put these into WinSxS (driver/sxs). The context then says where the DLLs are. A private assembly can also name COM
 // classes, the interfaces that have a proxy, and type libraries: the program then finds these in the context instead
-// of the registry (COM without registration).
+// of the registry (COM without registration). For a class written for .NET that says which assembly has it.
 //
 // The layouts are the documented ACTIVATION_CONTEXT_* structures; offsets are from the start of the
 // data, or of the section inside a section.
@@ -98,6 +98,15 @@ std::string manifest_of(u64 base) {
     return std::string(reinterpret_cast<const char*>(image + rd(root + at)), rd(root + at + 4));
 }
 
+std::string whole_file(const std::string& host);
+
+// The one in it, or else the file next to it that has its name and ".manifest", as Blender 4.5 for ARM64 comes with.
+std::string manifest_of(const std::u16string& program, u64 base) {
+    if (std::string own = manifest_of(base); !own.empty()) return own;
+    ResolvedPath rp;
+    return nt_success(resolve_nt_path(program + u".manifest", rp)) && rp.exists ? whole_file(rp.host) : std::string();
+}
+
 // The values of `attribute` in every element <name ...> of a manifest. The element may have a namespace's prefix, as
 // in manifests that mt.exe merged: <ms_compatibility:supportedOS ...> is the same to Windows.
 std::vector<std::string> attributes(const std::string& xml, const std::string& name, const std::string& attribute) {
@@ -129,6 +138,8 @@ struct ComClass {
     Guid id, library;
     std::u16string dll, name;
     u32 threading;
+    std::u16string type, runtime;  // of a class for .NET
+    u32 assembly = 1;              // in the roster
 };
 struct ComInterface {
     Guid id, proxy, library, base;
@@ -144,12 +155,16 @@ struct ComName {
     std::u16string name;
     Guid id;
 };
+struct Assembly {
+    std::u16string identity, manifest;
+};
 struct Assemblies {
     std::vector<Private> dlls;
     std::vector<ComClass> classes;
     std::vector<ComInterface> interfaces;
     std::vector<ComLibrary> libraries;
     std::vector<ComName> names;
+    std::vector<Assembly> managed;   // those with classes for .NET
     std::vector<std::string> needs;  // the assemblies a manifest depends on
 };
 
@@ -166,8 +181,8 @@ std::string whole_file(const std::string& host) {
     return text;
 }
 
-// Adds what a manifest says to `out`. `directory` is where its files are.
-void read_manifest(const std::string& xml, const std::u16string& directory, Assemblies& out) {
+// Adds what a manifest says to `out`. `directory` is where its files are, and `path` the manifest itself.
+void read_manifest(const std::string& xml, const std::u16string& directory, const std::u16string& path, Assemblies& out) {
     std::string tag;
     auto value = [&](const char* name) {
         const size_t length = std::strlen(name);
@@ -186,8 +201,10 @@ void read_manifest(const std::string& xml, const std::u16string& directory, Asse
     };
     auto number = [&](const char* name) { return static_cast<u32>(std::strtoul(value(name).c_str(), nullptr, 10)); };
     std::u16string file;      // of the <file> we are in
-    const ComClass* made = nullptr;  // the class of the <comClass> we are in
+    const ComClass* made = nullptr;  // the class of the <comClass> or <clrClass> we are in
     bool dependency = false;
+    std::u16string identity;  // the assembly's own, as Windows writes it
+    u32 in_roster = 0;
     for (size_t at = 0; (at = xml.find('<', at)) != std::string::npos;) {
         if (!xml.compare(at, 4, "<!--")) {
             if ((at = xml.find("-->", at)) == std::string::npos) break;
@@ -202,28 +219,44 @@ void read_manifest(const std::string& xml, const std::u16string& directory, Asse
         if (const size_t colon = name.find(':'); colon != std::string::npos) name.erase(0, colon + 1);
         if (closing || (alone && (name == "file" || name == "comClass"))) {
             if (closing && name == "file") file.clear();
-            if (closing && name == "comClass") made = nullptr;
+            if (closing && (name == "comClass" || name == "clrClass")) made = nullptr;
             if (closing && name == "dependency") dependency = false;
             if (closing) continue;
         }
         if (name == "dependency") {
             dependency = !alone;
         } else if (name == "assemblyIdentity") {
-            if (dependency) out.needs.push_back(value("name"));
+            if (dependency) {
+                out.needs.push_back(value("name"));
+            } else {
+                identity = widen(value("name"));
+                for (const char* key : {"language", "processorArchitecture", "publicKeyToken", "type", "version"})
+                    if (const std::string v = value(key); !v.empty()) identity += u"," + widen(key) + u"=\"" + widen(v) + u"\"";
+            }
         } else if (name == "file") {
             const std::u16string dll = widen(value("name"));
             if (dll.empty()) continue;
             // With loadFrom it is not beside the program. Installers name Windows' own DLLs that way, which are found without this.
             if (value("loadFrom").empty()) out.dlls.push_back({dll, directory});
             file = alone ? std::u16string() : dll;
-        } else if (name == "comClass" && !file.empty()) {
+        } else if ((name == "comClass" && !file.empty()) || name == "clrClass") {
+            const bool managed = name == "clrClass";
             ComClass k{};
             if (!parse_guid(value("clsid"), k.id)) continue;
             parse_guid(value("tlbid"), k.library);
-            k.dll = file;
+            k.dll = managed ? u"MSCOREE.DLL" : file;
             k.name = widen(value("progid"));
             const std::string model = value("threadingModel");
-            k.threading = model == "Apartment" ? 1 : model == "Free" ? 2 : model == "Both" ? 4 : model == "Neutral" ? 5 : 3;
+            k.threading = model == "Apartment" ? 1 : model == "Free" ? 2 : model == "Both" ? 4 : model == "Neutral" ? 5 : managed && model.empty() ? 4 : 3;
+            if (managed) {
+                k.type = widen(value("name"));
+                k.runtime = widen(value("runtimeVersion"));
+                if (!in_roster) {
+                    out.managed.push_back({identity, path});
+                    in_roster = static_cast<u32>(out.managed.size()) + 2;  // after the program and the common controls
+                }
+                k.assembly = in_roster;
+            }
             if (!k.name.empty()) out.names.push_back({k.name, k.id});
             out.classes.push_back(k);
             made = alone ? nullptr : &out.classes.back();
@@ -266,11 +299,11 @@ void read_manifest(const std::string& xml, const std::u16string& directory, Asse
 }
 
 // What the program's manifest and the private assemblies it names say, and those that they name.
-Assemblies private_assemblies(const std::u16string& program, u64 base) {
+Assemblies private_assemblies(const std::u16string& program, const std::string& xml) {
     Assemblies out;
     std::u16string dir = program.substr(0, program.rfind(u'\\') + 1);
     auto dos = [](const std::u16string& in) { return in.compare(0, 4, u"\\??\\") == 0 ? in.substr(4) : in; };
-    read_manifest(manifest_of(base), dos(dir), out);
+    read_manifest(xml, dos(dir), dos(program), out);
     std::set<std::string> seen;
     for (size_t i = 0; i < out.needs.size() && i < 1000; ++i) {
         const std::string name = out.needs[i];
@@ -282,7 +315,7 @@ Assemblies private_assemblies(const std::u16string& program, u64 base) {
             const std::string text = whole_file(rp.host);
             if (text.empty()) continue;
             const std::u16string where = dos(manifest.substr(0, manifest.rfind(u'\\') + 1));  // a name can have a directory
-            read_manifest(text, where, out);
+            read_manifest(text, where, dos(manifest), out);
             PN_TRACE("    assembly %s in %s", name.c_str(), narrow(where).c_str());
             break;
         }
@@ -292,7 +325,7 @@ Assemblies private_assemblies(const std::u16string& program, u64 base) {
         ResolvedPath rp;
         return !nt_success(resolve_nt_path(u"\\??\\" + p.directory + p.dll, rp)) || !rp.exists;
     });
-    if (!out.dlls.empty() || !out.interfaces.empty())
+    if (!out.dlls.empty() || !out.classes.empty() || !out.interfaces.empty())
         PN_INFO("[sxs] %zu assemblies: %zu files, %zu classes, %zu interfaces, %zu type libraries", seen.size(), out.dlls.size(),
                 out.classes.size(), out.interfaces.size(), out.libraries.size());
     return out;
@@ -344,9 +377,8 @@ void add_shared_dlls(std::vector<Private>& out, u64 base) {
 struct Setting {
     std::u16string space, name, value;
 };
-std::vector<Setting> settings(u64 base) {
+std::vector<Setting> settings(const std::string& xml) {
     std::vector<Setting> out;
-    const std::string xml = manifest_of(base);
     auto text = [&](const std::string& name) {
         for (size_t at = 0; (at = xml.find(name, at)) != std::string::npos; at += name.size()) {
             const char before = at ? xml[at - 1] : 0, after = at + name.size() < xml.size() ? xml[at + name.size()] : 0;
@@ -374,9 +406,8 @@ struct Known {
     std::vector<Guid> systems;
     u64 tested = 0;
 };
-Known known_systems(u64 base) {
+Known known_systems(const std::string& xml) {
     Known out;
-    const std::string xml = manifest_of(base);
     for (const std::string& id : attributes(xml, "supportedOS", "Id")) {
         if (Guid g; parse_guid(id, g)) out.systems.push_back(g);
     }
@@ -392,25 +423,33 @@ Known known_systems(u64 base) {
 
 std::vector<u8> default_activation_context(const std::u16string& program, u64 base) {
     Blob o;
-    Assemblies said_by = private_assemblies(program, base);
+    const std::string xml = manifest_of(program, base);
+    Assemblies said_by = private_assemblies(program, xml);
     std::vector<Private>& dlls = said_by.dlls;
     add_shared_dlls(dlls, base);
     std::sort(dlls.begin(), dlls.end(), [](auto& a, auto& b) { return hash_x65599(a.dll) < hash_x65599(b.dll); });
     u32 head = o.reserve(0x20), toc = o.reserve(0x10), entries = o.reserve(9 * 0x10);
-    // The assembly roster: entry 0 is unused, 1 is the program, 2 the common controls.
-    u32 roster = o.reserve(0x14), assemblies = o.reserve(3 * 0x18);
+    // The assembly roster: entry 0 is unused, 1 is the program, 2 the common controls. The others are those that .NET is
+    // to find by their identity.
+    std::vector<Assembly> listed = {{u"PocketNT.Program,type=\"win32\",version=\"1.0.0.0\"", {}}, {kIdentity, {}}};
+    listed.insert(listed.end(), said_by.managed.begin(), said_by.managed.end());
+    const u32 known_assemblies = static_cast<u32>(listed.size());
+    u32 roster = o.reserve(0x14), assemblies = o.reserve((known_assemblies + 1) * 0x18);
 
     // Section 1: what is known of each assembly.
-    u32 info = o.reserve(0x2C), info_list = o.reserve(2 * 0x18);
-    for (u32 i = 0; i < 2; ++i) {
-        std::u16string id = i ? kIdentity : u"PocketNT.Program,type=\"win32\",version=\"1.0.0.0\"";
+    u32 info = o.reserve(0x2C), info_list = o.reserve(known_assemblies * 0x18);
+    for (u32 i = 0; i < known_assemblies; ++i) {
+        const std::u16string& id = listed[i].identity;
+        const std::u16string& file = listed[i].manifest;
         u32 name = o.str(id), bytes = static_cast<u32>(id.size() * 2);
-        u32 d = o.reserve(0x78);
+        const u32 path = file.empty() ? 0 : o.str(file);
+        u32 d = o.reserve(0x78);  // last: another section has to begin right where this one ends, or ntdll takes the data for damaged
         o.put(d, {0x78, i ? 0u : 1u, bytes, name - info});
+        if (path) o.put(d + 0x10, {2 /*a file*/, static_cast<u32>(file.size() * 2), path - info});
         o.put(info_list + i * 0x18, {hash_x65599(id), name - info, bytes, d - info, 0x78, i + 1});
         o.put(assemblies + (i + 1) * 0x18, {i ? 0u : 2u, hash_x65599(id), name, bytes, d, 0x78});
     }
-    o.put(info, {0x64487353, 0x2C, 1, 1, 1, 2, info_list - info, 1, 0, 0, 0});
+    o.put(info, {0x64487353, 0x2C, 1, 1, 1, known_assemblies, info_list - info, 1, 0, 0, 0});
     u32 info_end = static_cast<u32>(o.b.size());
 
     // Section 3: window classes, sorted by hash.
@@ -448,7 +487,7 @@ std::vector<u8> default_activation_context(const std::u16string& program, u64 ba
     u32 redirect_end = static_cast<u32>(o.b.size());
 
     // Section 10: settings.
-    const std::vector<Setting> said = settings(base);
+    const std::vector<Setting> said = settings(xml);
     count = static_cast<u32>(said.size());
     u32 set = o.reserve(0x2C), set_list = o.reserve(count * 0x18);
     for (u32 i = 0; i < count; ++i) {
@@ -463,7 +502,7 @@ std::vector<u8> default_activation_context(const std::u16string& program, u64 ba
     u32 set_end = static_cast<u32>(o.b.size());
 
     // Section 11: {count; {GUID, type, the version tested} each}.
-    const Known known = known_systems(base);
+    const Known known = known_systems(xml);
     count = static_cast<u32>(known.systems.size()) + (known.tested != 0);
     u32 compat = o.reserve(8 + count * 0x20);
     o.put(compat, {count, 0});
@@ -492,20 +531,33 @@ std::vector<u8> default_activation_context(const std::u16string& program, u64 ba
         const u32 n = static_cast<u32>(items.size()), at = o.reserve(0x28), list = o.reserve(n * 0x1C);
         o.put(at, {0x64487347, 0x28, 1, 1, 0 /*in no order ntdll could use*/, n, list - at, 0, 0, 0});
         for (u32 i = 0; i < n; ++i) {
+            // What belongs to the item follows it and counts for its size. The name of its DLL is the section's.
+            u32 file = 0;
+            if constexpr (requires { items[i].dll; }) file = o.str(items[i].dll) - at;
             const u32 d = o.reserve(size);
             o.put(d, {size});
             put_guid(list + i * 0x1C, items[i].id);
-            o.put(list + i * 0x1C + 0x10, {d - at, size, 1});
-            fill(items[i], d, at);
+            u32 assembly = 1;
+            if constexpr (requires { items[i].assembly; }) assembly = items[i].assembly;
+            fill(items[i], d, file);
+            o.put(list + i * 0x1C + 0x10, {d - at, static_cast<u32>(o.b.size()) - d, assembly});
         }
         return Section{at, static_cast<u32>(o.b.size()) - at};
     };
-    const Section com_classes = by_guid(said_by.classes, 0x78, [&](const ComClass& k, u32 d, u32 at) {
+    const Section com_classes = by_guid(said_by.classes, 0x78, [&](const ComClass& k, u32 d, u32 file) {
         o.put(d + 8, {k.threading});
         for (u32 id = 0; id < 3; ++id) put_guid(d + 0xC + id * 16, k.id);  // asked for, configured, implemented
         put_guid(d + 0x3C, k.library);
-        text(k.dll, at, d + 0x4C);
+        const u32 file_bytes = static_cast<u32>(k.dll.size() * 2);
+        o.put(d + 0x4C, {file_bytes, file});
         text(k.name, d, d + 0x54);
+        if (k.type.empty()) return;
+        // For mscoree.dll: {size, flags, 2 for .NET's, the DLL that knows it, the type, the version of the runtime, other data}
+        const u32 shim = o.reserve(0x2C);
+        o.put(shim, {0x2C, 0, 2, file_bytes, file});
+        text(k.type, shim, shim + 0x14);
+        text(k.runtime, shim, shim + 0x1C);
+        o.put(d + 0x5C, {static_cast<u32>(o.b.size()) - shim, shim - d});
     });
     const Section com_interfaces = by_guid(said_by.interfaces, 0x44, [&](const ComInterface& i, u32 d, u32) {
         o.put(d + 4, {i.valid});
@@ -515,8 +567,8 @@ std::vector<u8> default_activation_context(const std::u16string& program, u64 ba
         put_guid(d + 0x2C, i.base);
         text(i.name, d, d + 0x3C);
     });
-    const Section com_libraries = by_guid(said_by.libraries, 0x20, [&](const ComLibrary& l, u32 d, u32 at) {
-        text(l.dll, at, d + 8);
+    const Section com_libraries = by_guid(said_by.libraries, 0x20, [&](const ComLibrary& l, u32 d, u32 file) {
+        o.put(d + 8, {static_cast<u32>(l.dll.size() * 2), file});
         o.put(d + 0x10, {l.resource | l.flags << 16});
         text(l.help, d, d + 0x14);
         o.put(d + 0x1C, {l.version});
@@ -537,7 +589,7 @@ std::vector<u8> default_activation_context(const std::u16string& program, u64 ba
 
     u32 total = static_cast<u32>(o.b.size());
     o.put(assemblies, {1, 0, 0, 0, 0, 0});  // invalid
-    o.put(roster, {0x14, 1, 3, assemblies, info});
+    o.put(roster, {0x14, 1, known_assemblies + 1, assemblies, info});
     // {section, where, its size, 1 for one by names and 2 for one by GUIDs}; those of COM only for who has them.
     std::vector<std::array<u32, 4>> sections = {{1, info, info_end - info, 1}, {2, redirect, redirect_end - redirect, 1}, {3, sec, classes_end - sec, 1}};
     if (!said_by.classes.empty()) sections.push_back({4, com_classes.at, com_classes.size, 2});

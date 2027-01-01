@@ -70,6 +70,14 @@ void invalidate(Window* w, const Rect* r, bool erase, bool children) {
     q.notify(0x20 /*QS_PAINT*/);
 }
 
+void frame_changed(Window* w) {
+    if (!w->tid) return;
+    w->ncpaint = true;
+    Queue& q = queue_of(w->tid);
+    q.paint_pending = true;
+    q.notify(0x20 /*QS_PAINT*/);
+}
+
 // A window that does not clip its children draws over them, so they have to be drawn after it.
 void repaint_children(Window* w, const Rect& area) {
     if ((w->style() & WS_CLIPCHILDREN) || area.empty()) return;
@@ -92,6 +100,8 @@ void paint_frame(Call& c, Window* w) {
     w->frame_ours = false;
     // Like DWM's, the frame does not depend on the program: themes leave it out where there is composition.
     if (!w->child()) draw_frame(w);
+    menu_bar_by_program(c, w);
+    if (w->dead) return;
     send_message(c, w, 0x85 /*WM_NCPAINT*/, 1, 0);
     if (!w->dead && !w->frame_ours) draw_scroll_bars(w);
 }
@@ -313,7 +323,7 @@ void draw_frame(Window* w) {
     // The menu bar of a top-level window.
     if (top && w->menu) {
         Rect bar{x0, y0, x1, std::min(y0 + menu_bar_height(w), cl.top)};
-        if (!bar.empty()) menu_bar_paint(p, w, bar);
+        if (!bar.empty() && !w->bar_own) menu_bar_paint(p, w, bar);
         y0 = bar.bottom;
     }
     bool vs = style & WS_VSCROLL, hs = style & WS_HSCROLL;

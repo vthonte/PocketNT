@@ -97,6 +97,24 @@ bool x86_allowed() {
     }
     return yes = true;
 }
+// The names of the DLLs that an image cannot start without, in capitals.
+std::vector<std::u16string> image_imports(int fd, const ImageInfo& img) {
+    std::vector<std::u16string> names;
+    auto read = [&](u32 rva, void* dst, size_t len) {
+        for (auto& s : img.sections)
+            if (rva >= s.va && u64{rva} + len <= u64{s.va} + s.raw_size) return full_pread(fd, dst, len, s.raw_off + (rva - s.va));
+        return false;
+    };
+    for (u32 at = img.imports_rva; at && names.size() < 1000; at += 20) {
+        u32 entry[5];
+        if (!read(at, entry, sizeof entry) || !entry[3]) break;
+        std::u16string name;
+        for (char ch; name.size() < 260 && read(entry[3] + static_cast<u32>(name.size()), &ch, 1) && ch;) name += static_cast<u8>(ch);
+        names.push_back(upcase(name));
+    }
+    return names;
+}
+
 bool ImageInfo::runs() const {
     if (g_wow && machine == IMAGE_FILE_MACHINE_I386) return true;
     return il_only || machine == (ec_view() ? IMAGE_FILE_MACHINE_AMD64 : kMachine);
@@ -245,6 +263,7 @@ static NTSTATUS parse_headers(int fd, const u8* hdr, ssize_t n, ImageInfo& out, 
     out.reloc_size = out.reloc_rva ? rd<u32>(dirs + 5 * 8 + 4) : 0;
     config_rva = out.config_rva = dir(10);
     out.exports_rva = dir(0);
+    out.imports_rva = dir(1);
     const u8* sh = oh + opt_size;
     if (sh + nsec * 40 > hdr + n) return st::INVALID_IMAGE_FORMAT;
     out.sections.clear();
@@ -343,9 +362,39 @@ static void write_base(u8* image, const ImageInfo& img, u64 base) {
 }
 
 #ifndef __x86_64__
+// In what x64 programs load, the metadata that the load configuration leads to tells of the ARM64 code. 0: there is none, as in
+// the programs themselves.
+static u64 ec_metadata(const u8* image, const ImageInfo& img) {
+    auto inside = [&](u64 at, u64 n) { return at && at + n <= img.size_of_image; };
+    const u64 config = img.config_rva;
+    if (img.machine != IMAGE_FILE_MACHINE_AMD64 || !inside(config, 0xD0) || rd<u32>(image + config) < 0xD0) return 0;
+    const u64 metadata = rd<u64>(image + config + 0xC8) - img.image_base;
+    return inside(metadata, 0x48) ? metadata : 0;
+}
+
+// Where ARM64 code is, start and size. x64 code is left out, and what a packed program has in its place: four bytes of that
+// can look like any instruction.
+static std::vector<std::pair<u32, u32>> arm64_ranges(const u8* image, const ImageInfo& img) {
+    std::vector<std::pair<u32, u32>> out;
+    auto add = [&](u32 at, u32 bytes) {
+        if (at < img.size_of_image) out.emplace_back(at, std::min(bytes, img.size_of_image - at));
+    };
+    if (img.machine != IMAGE_FILE_MACHINE_AMD64) {
+        for (auto& sc : img.sections)
+            if (runs_code(sc)) add(sc.va, std::max(sc.vsize, sc.raw_size));
+    } else if (const u64 metadata = ec_metadata(image, img)) {
+        const u32 map = rd<u32>(image + metadata + 4), count = rd<u32>(image + metadata + 8);
+        if (map && map + u64{count} * 8 <= img.size_of_image)
+            for (u32 i = 0; i < count; ++i)
+                if (const u32 at = rd<u32>(image + map + 8 * i); (at & 3) <= 1)  // ARM64 and ARM64EC; 2 is x64
+                    add(at & ~3u, rd<u32>(image + map + 8 * i + 4));
+    }
+    return out;
+}
+
 // The functions of ARM64 code, start and size, as the image's own tables name them: between them there is data that looks
 // like any instruction. In what x64 programs load, the exception directory is for x64 code, and that of ARM64EC is in the
-// metadata the load configuration leads to.
+// metadata.
 struct Arm64Code {
     std::vector<std::pair<u32, u32>> functions;
     std::vector<u32> starts;  // what is exported and what pointers lead to
@@ -353,23 +402,12 @@ struct Arm64Code {
 static Arm64Code arm64_code(const u8* image, const ImageInfo& img) {
     u32 rva = img.functions_rva, bytes = img.functions_size;
     auto inside = [&](u64 at, u64 n) { return at && at + n <= img.size_of_image; };
-    std::vector<std::pair<u32, u32>> ranges;  // of code
-    if (img.machine != IMAGE_FILE_MACHINE_AMD64) {
-        for (auto& sc : img.sections)
-            if (runs_code(sc)) ranges.emplace_back(sc.va, sc.vsize);
-    } else {
-        rva = bytes = 0;
-        const u64 config = img.config_rva;
-        if (!inside(config, 0xD0) || rd<u32>(image + config) < 0xD0) return {};
-        const u64 metadata = rd<u64>(image + config + 0xC8) - img.image_base;
-        if (!inside(metadata, 0x48)) return {};
-        const u32 map = rd<u32>(image + metadata + 4), count = rd<u32>(image + metadata + 8);
-        if (inside(map, u64{count} * 8))
-            for (u32 i = 0; i < count; ++i)
-                if (const u32 at = rd<u32>(image + map + 8 * i); (at & 3) <= 1)  // ARM64 and ARM64EC; 2 is x64
-                    ranges.emplace_back(at & ~3u, rd<u32>(image + map + 8 * i + 4));
+    if (img.machine == IMAGE_FILE_MACHINE_AMD64) {
+        const u64 metadata = ec_metadata(image, img);
+        if (!metadata) return {};
         rva = rd<u32>(image + metadata + 0x40), bytes = rd<u32>(image + metadata + 0x44);
     }
+    const auto ranges = arm64_ranges(image, img);
     Arm64Code out;
     if (!inside(rva, bytes)) return out;
     for (u32 i = 0; i + 8 <= bytes; i += 8) {
@@ -434,11 +472,9 @@ static bool lay_out(const Section& sec, u8* image, std::vector<u32>& pieces) {
     if (img.wide && upcase(sec.nt_path).ends_with(u"\\NTDLL.DLL")) keep_from_linux(image, img);
 #else
     if ((on_linux() || counter_silent()) && img.wide)
-        for (auto& sc : img.sections) {
-            if (!runs_code(sc) || sc.va >= img.size_of_image) continue;
-            const u32 bytes = std::min(std::max(sc.vsize, sc.raw_size), img.size_of_image - sc.va);
-            if (on_linux()) linux_replace_counters(image + sc.va, bytes);
-            if (counter_silent()) replace_frequency_reads(image + sc.va, bytes);
+        for (auto [at, bytes] : arm64_ranges(image, img)) {
+            if (on_linux()) linux_replace_counters(image + at, bytes);
+            if (counter_silent()) replace_frequency_reads(image + at, bytes);
         }
     if (no_atomics() && img.wide) {
         const auto code = arm64_code(image, img);
@@ -502,8 +538,8 @@ bool origin_of(int fd, const std::string& path, Origin& o) {
     if (fstat(fd, &sb) != 0) return false;
     std::memset(&o, 0, sizeof o);
     std::memcpy(o.magic, no_atomics() ? kOriginMagicPieces : kOriginMagic, 8);
-    if (counter_silent()) o.magic[6] = 'F';  // without reads of the counter's frequency
-    if (on_linux()) o.magic[7] = '2';  // without reads of the cycle counter
+    if (counter_silent()) o.magic[6] = 'G';  // without reads of the counter's frequency
+    if (on_linux()) o.magic[7] = '3';  // without reads of the cycle counter
     o.device = sb.st_dev, o.inode = sb.st_ino, o.size = static_cast<u64>(sb.st_size);
     o.changed_s = sb.st_ctim.tv_sec, o.changed_ns = sb.st_ctim.tv_nsec;
     o.path_len = static_cast<u32>(path.size());

@@ -683,7 +683,8 @@ std::shared_ptr<FontInstance> font_instance(const std::u16string& face, i32 heig
     if (!f) f = load("arial.ttf", 0);
     if (!f) return nullptr;
     std::string key = f->path + "#" + std::to_string(f->index) + "/" + std::to_string(height) + "/" +
-                      std::to_string(weight) + (italic ? "i" : "") + (underline ? "u" : "") + (strikeout ? "s" : "");
+                      std::to_string(weight) + (italic ? "i" : "") + (underline ? "u" : "") + (strikeout ? "s" : "") +
+                      "/" + std::to_string(charset);  // the character set is the instance's, not the face's
     std::lock_guard lk(g_mu);
     auto it = g_instances.find(key);
     if (it != g_instances.end()) return it->second;

@@ -142,6 +142,7 @@
     <string name="display_restart_about">Новый масштаб начнёт действовать после перезапуска Windows.</string>
     <string name="bar_mouse">Мышь</string>
     <string name="bar_capture">Мышь и тачпад только для Windows</string>
+    <string name="bar_keys">Физическая клавиатура только для Windows</string>
     <string name="capture_on">Жесты тремя и четырьмя пальцами на тачпаде и края экрана теперь работают для Windows. Чтобы вернуть указатель, коснитесь экрана или кнопки меню на панели задач.</string>
     <string name="capture_off">Мышь снова работает и в Android.</string>
     <string name="bar_own_window">В отдельном окне</string>

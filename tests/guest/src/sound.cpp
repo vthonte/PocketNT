@@ -204,13 +204,23 @@ static void media_foundation(const wchar_t* path) {
 }
 
 static void volume() {
-    IAudioEndpointVolume* v;
+    IAudioEndpointVolume *v, *m;
     CK(device(eRender)->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)&v));
-    float before, now;
+    CK(device(eCapture)->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)&m));
+    float before, before_m, now, now_m;
+    BOOL mute, mute_m;
     CK(v->GetMasterVolumeLevelScalar(&before));
+    CK(m->GetMasterVolumeLevelScalar(&before_m));
     CK(v->SetMasterVolumeLevelScalar(0.5f, nullptr));
+    CK(m->SetMasterVolumeLevelScalar(0.25f, nullptr));
+    CK(m->SetMute(TRUE, nullptr));
     CK(v->GetMasterVolumeLevelScalar(&now));
-    printf("volume: %.2f\n", now);
+    CK(m->GetMasterVolumeLevelScalar(&now_m));
+    CK(v->GetMute(&mute));
+    CK(m->GetMute(&mute_m));
+    printf("volume: %.2f, mute %d; the microphone's: %.2f, mute %d\n", now, mute, now_m, mute_m);
+    CK(m->SetMute(FALSE, nullptr));
+    CK(m->SetMasterVolumeLevelScalar(before_m, nullptr));
     CK(v->SetMasterVolumeLevelScalar(before, nullptr));
 }
 

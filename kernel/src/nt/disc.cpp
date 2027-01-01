@@ -228,7 +228,11 @@ NTSTATUS disc_eject() {
 NTSTATUS disc_mount_device(std::shared_ptr<optical::BlockDevice> device, const std::string& source, timespec mtim) {
     if (!device) return st::OBJECT_NAME_NOT_FOUND;
     optical::OpticalVolume volume(device);
-    if (!volume.mount()) return kUnrecognized;
+    if (!volume.mount()) {
+        PN_INFO("[disc] %s is not a disc image that is known here (%llu blocks of %u)", source.c_str(),
+                (unsigned long long)device->block_count(), device->block_size());
+        return kUnrecognized;
+    }
     Disc d;
     timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
@@ -268,7 +272,10 @@ NTSTATUS disc_mount(const std::string& image) {
     if (g_dir.empty()) return st::NOT_SUPPORTED;
     if (image.find('\n') != std::string::npos || on_disc(image)) return st::INVALID_PARAMETER;
     auto device = std::make_shared<optical::FileBlockDevice>();
-    if (!device->open(image)) return errno == EACCES ? st::ACCESS_DENIED : st::OBJECT_NAME_NOT_FOUND;
+    if (!device->open(image)) {
+        PN_INFO("[disc] %s cannot be opened: %s", image.c_str(), strerror(errno));
+        return errno == EACCES ? st::ACCESS_DENIED : st::OBJECT_NAME_NOT_FOUND;
+    }
     struct stat sb {};
     stat(image.c_str(), &sb);
     return disc_mount_device(std::move(device), image, sb.st_mtim);

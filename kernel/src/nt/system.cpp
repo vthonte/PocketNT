@@ -658,7 +658,10 @@ NTSYS(NtQuerySystemInformationEx) {
         if (package) processor(3, all_cpus);
         if (node) {
             // NUMA_NODE_RELATIONSHIP {NodeNumber, Reserved[18], GroupCount, GroupMask[]}
-            *gp<u32>(at) = rel == 6 ? 6 : 1;
+            // wow64.dll's conversion of class 0x6b only handles RelationNumaNode (1); an entry
+            // reported as RelationNumaNodeEx (6) is dropped, leaving a 32-bit process's
+            // threadpool ProximityInfo empty.
+            *gp<u32>(at) = 1;
             *gp<u32>(at + 4) = kNode;
             *gp<u32>(at + 8) = 0;
             *gp<u16>(at + 0x1E) = 1;

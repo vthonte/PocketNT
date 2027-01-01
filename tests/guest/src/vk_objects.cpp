@@ -17,7 +17,6 @@ struct MemoryInfo { uint32_t type; const void* next; uint64_t size; uint32_t ind
 struct Needs { uint64_t size, alignment; uint32_t types; };
 struct FenceInfo { uint32_t type; const void* next; uint32_t flags; };
 struct PoolInfo { uint32_t type; const void* next; uint32_t flags, family; };
-struct ShaderInfo { uint32_t type; const void* next; uint32_t flags; size_t size; const uint32_t* code; };
 
 static Fn(WINAPI* g_proc)(Handle, const char*);
 template <typename... A>
@@ -31,7 +30,7 @@ static int call(const char* name, A... args) {
 }
 static void show(const char* what, int r) { std::printf("%s: %d\n", what, r); }
 
-static DWORD WINAPI other(void* device) {  // asks the daemon while the main thread waits
+static DWORD WINAPI other(void* device) {  // asks for something while the main thread waits
     Sleep(200);
     uint64_t f = 0;
     FenceInfo info{8, nullptr, 0};
@@ -54,10 +53,17 @@ int main() {
     uint32_t n = 8;
     if (call("vkCreateInstance", nullptr, nullptr, &instance) || call("vkEnumeratePhysicalDevices", instance, &n, gpus) || !n)
         return std::puts("gpu: none"), 0;
-    show("device", call("vkCreateDevice", gpus[0], nullptr, nullptr, &device));
+    // One queue, and nothing else.
+    const float first = 1;
+    struct { uint32_t type; const void* next; uint32_t flags, family, count; const float* order; } queue{2, nullptr, 0, 0, 1, &first};
+    struct {
+        uint32_t type; const void* next; uint32_t flags, queues; const void* queue; uint32_t layers; const void* layer; uint32_t more; const void* names;
+        const void* features;
+    } made{3, nullptr, 0, 1, &queue, 0, nullptr, 0, nullptr, nullptr};
+    show("device", call("vkCreateDevice", gpus[0], &made, nullptr, &device));
     if (!device) return 2;
 
-    uint64_t buffer = 0, image = 0, view = 0, memory[2] = {}, fence[2] = {}, semaphore = 0, pool = 0, shader = 0;
+    uint64_t buffer = 0, image = 0, view = 0, memory[2] = {}, fence[2] = {}, semaphore = 0, pool = 0;
     BufferInfo bi{12, nullptr, 0, 65536, 0x80 | 2, 0, 0, nullptr};
     show("buffer", call("vkCreateBuffer", device, &bi, nullptr, &buffer));
     Needs needs{};
@@ -79,9 +85,6 @@ int main() {
     ViewInfo vi{15, nullptr, 0, image, 1, 37, {}, 1, 0, 1, 0, 1};
     show("view", call("vkCreateImageView", device, &vi, nullptr, &view));
 
-    const uint32_t junk[5] = {1, 2, 3, 4, 5};
-    ShaderInfo si{16, nullptr, 0, sizeof junk, junk};
-    show("no shader is refused", call("vkCreateShaderModule", device, &si, nullptr, &shader) < 0);
 
     FenceInfo fi{8, nullptr, 1};
     show("fence, signaled", call("vkCreateFence", device, &fi, nullptr, &fence[0]));
@@ -112,10 +115,9 @@ int main() {
     call("vkDestroyImageView", device, view, nullptr);
     call("vkDestroyImage", device, image, nullptr);
     call("vkDestroyFence", device, fence[0], nullptr);
-    show("a fence that is gone", call("vkGetFenceStatus", device, fence[0]) < 0);
     call("vkDestroyDevice", device, nullptr);  // with the rest still there
     device = nullptr;
-    show("device again", call("vkCreateDevice", gpus[0], nullptr, nullptr, &device));
+    show("device again", call("vkCreateDevice", gpus[0], &made, nullptr, &device));
     call("vkDestroyDevice", device, nullptr);
     call("vkDestroyInstance", instance, nullptr);
 }

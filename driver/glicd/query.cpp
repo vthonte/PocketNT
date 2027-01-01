@@ -125,7 +125,9 @@ Fence* fence(Context& c, GLsync s) {
 bool reached(Fence& f) {
     Device& d = *Device::get();
     Lock l(d);
-    return f.done = f.done || d.context->GetData(f.q.get(), nullptr, 0, 0) != S_FALSE;
+    f.done = f.done || d.context->GetData(f.q.get(), nullptr, 0, 0) != S_FALSE;
+    if (f.done) Buffer::arrived(d);
+    return f.done;
 }
 GLsync APIENTRY FenceSync(GLenum, GLbitfield) {
     NEED(c) nullptr;

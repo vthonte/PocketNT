@@ -58,6 +58,7 @@ if command -v zig >/dev/null; then
     [ -f driver/vulkan/pntvk.json ] && adb push -q driver/vulkan/pntvk.json "$PNT_DIR/rootfs/Windows/System32/"
     if [ -n "${X86:-}" ]; then
         for d in d3d audio vk gl sxs ui; do adb push -q build/guest/pnt${d}32.dll "$PNT_DIR/rootfs/Windows/SysWOW64/pnt$d.dll"; done
+        adb push -q driver/vulkan/pntvk.json "$PNT_DIR/rootfs/Windows/SysWOW64/"
         adb shell "cp $PNT_DIR/rootfs/Windows/System32/pntshell.exe $PNT_DIR/rootfs/Windows/SysWOW64/"
     fi
     cpu=aarch64 dir=build/guest
@@ -76,10 +77,12 @@ if command -v zig >/dev/null; then
     mkdir -p build/guest/x64 build/guest/x86
     guest graphics -ld2d1 -ldwrite -ld3d11 -ldxgi -ldcomp -ld3dcompiler_47 -luser32 -lgdi32
     guest hardware -ldxgi -ladvapi32 -lntdll
+    guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
     [ -n "${X86:-}" ] || guest atomics
     guest changes
     guest keysecurity -ladvapi32 -municode
     guest keyrights -ladvapi32 -lntdll
+    guest packageid -ladvapi32
     guest handover
     guest starting
     guest errormode -lntdll
@@ -102,12 +105,20 @@ if command -v zig >/dev/null; then
     guest messagepos -luser32
     guest automation -lole32 -loleaut32 -luser32
     guest msgwait -luser32
+    guest signals -luser32
     guest threads -lgdi32 -luser32
     guest newapc
     guest killed
+    guest crashlog
+    guest dying
+    guest unmasked
     guest threadends -lntdll
     guest earlystop
     guest known -luser32 tests/guest/src/known.rc
+    guest objectinfo -luser32
+    guest sameserial
+    guest monitorof -luser32
+    guest fullmode -luser32
     guest sharing
     guest shorter
     guest assemblies tests/guest/src/assemblies.rc
@@ -123,10 +134,12 @@ if command -v zig >/dev/null; then
     guest menulook -luser32 -lgdi32
     guest openmenu -luser32 -lgdi32
     guest darkmenu -luser32 -lgdi32
+    guest darkbar -luser32 -lgdi32 -ldwmapi
     guest links -luser32
     guest sparse
     guest cases -ladvapi32 -luser32
     guest terminal -Wl,--subsystem,windows
+    guest newconsole -Wl,--subsystem,windows
     guest openmsi -lshell32
     guest closing -luser32
     guest minimized -luser32 -municode
@@ -153,7 +166,7 @@ if command -v zig >/dev/null; then
     guest extendview
     guest handedpipe -municode
     guest codedata
-    guest dibs -luser32 -lgdi32
+    guest dibs -luser32 -lgdi32 -lcomctl32
     guest gpu -ld3d11 -ld3dcompiler_47 -ldxguid
     guest profile -luserenv -ladvapi32
     guest answers -lws2_32 -luser32 -lgdi32 -lpdh -lntdll
@@ -165,11 +178,11 @@ if command -v zig >/dev/null; then
     guest clientgone -lrpcrt4 -lntdll
     guest direct3d -ld3d12 -ld3d9 -ldxgi -ld3dcompiler_47 -luser32 -lgdi32
     guest vk_smoke
-    guest vk_triangle
     guest vk_objects
     guest gl_draw -lopengl32 -lgdi32 -luser32
     guest gl_old -lopengl32 -lgdi32 -luser32
     guest gl_new -lopengl32 -lgdi32 -luser32
+    guest gl_43 -lopengl32 -lgdi32 -luser32
     guest gl_late -lgdi32 -luser32
     guest gl_cache -lopengl32 -lgdi32 -luser32
     guest vk_draw
@@ -179,16 +192,24 @@ if command -v zig >/dev/null; then
     guest times
     guest display -ldxgi -luser32
     guest modes -lddraw -ld3d9 -ld3d11 -ldxgi -luser32 -lgdi32
+    guest oldscreen tests/guest/src/oldscreen9.cpp -lddraw -ld3d9 -luser32 -lgdi32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
     guest textscale -luser32 -lgdi32
+    guest barscale -luser32 -lgdi32
     guest placement -luser32
     guest taskbar -luser32
     guest hung -luser32 -lshell32
+    guest startscale -luser32
     guest iconplaces -luser32 -lshell32 -lole32 -luuid -ladvapi32
     guest awake -lpowrprof
+    guest shutdownlevel
+    guest firstsetup
     guest powersettings -lpowrprof
     guest fibers
     guest stackroom -lntdll
+    guest ownguard
+    guest knowndll
+    guest beside
     guest addresses
     guest pieces
     guest unanswered -lrpcrt4
@@ -196,6 +217,7 @@ if command -v zig >/dev/null; then
     guest clrhost
     guest connections -lws2_32 -lmswsock -liphlpapi -lsetupapi -lcfgmgr32
     guest datagrams -lws2_32
+    guest refused -lws2_32
     guest networks -lws2_32 -liphlpapi
     guest devices -lsetupapi -lcfgmgr32 -ladvapi32 -luser32
     guest consoleio
@@ -215,10 +237,14 @@ if command -v zig >/dev/null; then
     guest limited -ladvapi32
     guest poweroff -lntdll  # ends the tests that start the desktop
     guest owners -ladvapi32
+    guest useracl -ladvapi32
     guest family -luser32
+    guest todesktop -luser32
+    guest reframe -luser32 -lgdi32
     guest layers -luser32 -lgdi32
     guest menuvisuals -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
     guest folders -lshell32 -lole32 -luuid
+    guest records -lole32 -loleaut32 -luuid
     guest contexts -luser32
     guest packet -luser32
     guest typing -luser32
@@ -242,13 +268,17 @@ if command -v zig >/dev/null; then
     guest textures -ld3d11 -ldxgi -ldxguid
     guest rows -ld3d11
     guest sound -lole32 -lwinmm -luser32 -lmf -lmfplat -lmfuuid -ldsound -ldxguid -luuid
+    guest wavenames -lole32 -lwinmm
+    guest loopback -lole32 -luuid
     guest speech -lole32 -luuid
     guest fixeddll
     guest nesting -luser32
     guest stackend -fms-extensions -Wno-infinite-recursion
     guest shortdib -lgdi32 -luser32
+    guest resample
     cpu=x86_64 dir=build/guest/x64 guest x64 -lole32 -lopengl32 -lgdi32 -luser32 -fexceptions  # always for x64
     cpu=x86_64 dir=build/guest/x64 guest splitlock  # always for x64
+    cpu=x86_64 dir=build/guest/x64 guest readback  # always for x64
     for v in a:1:0x300000 b:2:64; do  # its two libraries; not built again while another of these scripts reads them
         IFS=: read -r l value room <<<"$v"
         [ tests/guest/src/x64dll.c -nt build/guest/x64/x64$l.dll ] && built build/guest/x64/x64$l.dll zig cc -target x86_64-windows-gnu -O1 -s -w -shared -DVALUE=$value -DROOM=$room tests/guest/src/x64dll.c
@@ -269,20 +299,25 @@ for n in "${names[@]}"; do
         [ -n "${OLD_CPU:-}" ] && env+=" POCKETNT_OLD_CPU=1"
         [ -n "${UNTRAPPED:-}" ] && env+=" POCKETNT_UNTRAPPED=1"
         [ "$n" = dpi ] && env+=" POCKETNT_DPI=192 POCKETNT_SCREEN_SIZE=2560x1600"
+        [ "$n" = gpu ] && env+=" POCKETNT_GPU_LACKS=transcode"  # its block scenes compare random bytes with WARP
         [[ $n == powersettings || $n == typing ]] && env+=" POCKETNT_INPUT=rootfs/t/input.txt"
         [ "$n" = langswitch ] && env+=" POCKETNT_KEYBOARD=00000409,00000419 POCKETNT_KEYBOARD_EXTRA=00000409,0000040D,0002040D POCKETNT_CTRL_SHIFT_LAYOUT=1 POCKETNT_INPUT=rootfs/t/input.txt"
+        [ "$n" = crashlog ] && env+=" POCKETNT_VERSION=9.9.9 POCKETNT_CRASHES=$PNT_DIR/rootfs/t/crashes.txt" && adb shell "rm -f $PNT_DIR/rootfs/t/crashes.txt" </dev/null
         [ "$n" = direction ] && env+=" POCKETNT_KEYBOARD=00000409,0000040D,0002040D POCKETNT_INPUT=rootfs/t/input.txt"
         [ "$n" = networks ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/net.in" && adb shell ": > $PNT_DIR/rootfs/t/net.in" </dev/null
+        [ "$n" = barscale ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bar.in" && adb shell ": > $PNT_DIR/rootfs/t/bar.in" </dev/null
         [ "$n" = gamepad ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/pad.in" && adb shell ": > $PNT_DIR/rootfs/t/pad.in" </dev/null
-        if [ "$n" = live_dpi ]; then
-            adb shell "cd $PNT_DIR && : >rootfs/t/live_dpi.in"
-            env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/live_dpi.in"
+        if [[ $n == live_dpi || $n == startscale ]]; then
+            adb shell "cd $PNT_DIR && : >rootfs/t/$n.in"
+            env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/$n.in"
         fi
         # In a time zone of its own, so that the time test does not depend on the phone's.
         # What the kernel logs of DLLs that something looked for in vain comes and goes, with the number of its process.
         # Output goes through a pipe, so it is in the ANSI code page; the tests print ASCII.
         adb shell "cd $PNT_DIR && TZ=Asia/Kolkata $env timeout 120 ./pocketnt --root rootfs cmd.exe /c C:\\\\t\\\\$n.cmd 2>&1; echo \"[exit \$?]\"" |
             tr -d '\r' | LC_ALL=C sed -e '/^<[0-9]*> \[hard error\]/d' -e '/^\[gpu\] a transfer of a depth/d' >"$tmp/$n.out"
+        # It ends by mistakes, of which the kernel says more in its log; the test reads what it writes down.
+        [ "$n" = crashlog ] && LC_ALL=C sed -i.bak -e '/^<[0-9]*> /d' "$tmp/$n.out"
         # Mali has no distances that cull: see test_gpu.sh. Only that one scene may differ for it.
         if [ "$n" = gpu ] && grep -q "^culled: DIFFERENT" "$tmp/$n.out" && [ "$(adb shell getprop ro.hardware.egl </dev/null | tr -d '\r')" = mali ]; then
             sed -i.all -e '/^culled: DIFFERENT/,/pixels off/c\

@@ -22,6 +22,7 @@ clean() {
         rm -rf "$(folder_of "$d")"
     done
     rm -rf "$work"
+    [ -z "${apps:-}" ] || rm -rf "$apps"
 }
 trap clean EXIT
 [ -n "${1:-}" ] && [ "$1" != guest ] || "$pnt" --stop  # so the copies are whole
@@ -32,7 +33,7 @@ if [ "${1:-}" = guest ]; then
         for f in tests/guest/*.expected; do
             n=$(basename "$f" .expected)
             [[ -n ${X86:-} && ( $n == atomics || $n == answers ) ]] && continue  # there is none for 32 bits
-            case $n in pace_gpu | video | vk_smoke | vk_triangle | vk_objects | vk_draw) ;; *) names+=("$n") ;; esac
+            case $n in pace_gpu | video | vk_smoke | vk_objects | vk_draw) ;; *) names+=("$n") ;; esac
         done
     fi
     [ ${#names[@]} -ge "$jobs" ] || jobs=${#names[@]}
@@ -133,6 +134,12 @@ for i in $(seq 1 20); do
     [ "$("$pnt" cmd.exe /c "for %f in ($(win "$work")\\m.txt) do @echo %~zf" | tr -d '\r')" = $((i * 7)) ] || wrong=$((wrong + 1))
 done
 say $((wrong > 0)) "a file that changes here is new there" "$wrong of 20 were old"
+
+# The app is usually in /Applications, which the Linux does not see. The drivers get into Windows from there as well.
+"$pnt" --stop
+apps=$(mktemp -d /Applications/PocketNT-test.XXXXXX)
+cp -R "$MACOS_DIR"/{pocketnt,setup.sh,lib,windows,windows32,windows-images.txt} "$apps/"
+is "drivers from /Applications" 0 'has the drivers of this archive' sh "$apps/setup.sh" --update --disk "$POCKETNT_DISK"
 
 fi
 if [ "$1" = streams ]; then

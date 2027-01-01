@@ -14,6 +14,11 @@
 
 static bool in_program(uint64_t at) { return at - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) < 0x100000; }
 
+// Numbers among the code that would be reads and writes of counters in ARM64 code, which the kernel replaces in that (linux.hpp).
+// A packed program has such ones by chance.
+extern "C" const volatile unsigned like_arm64[3];
+__asm__(".text\n.balign 16\n.globl like_arm64\nlike_arm64: .long 0xD53B9D01, 0xD51B9C02, 0xD53BE003\n");
+
 static LONG CALLBACK handler(EXCEPTION_POINTERS *e) {
     const DWORD code = e->ExceptionRecord->ExceptionCode;
     CONTEXT &c = *e->ContextRecord;
@@ -463,6 +468,8 @@ int main(int count, char **) {
     Sleep(200);
     const size_t after = committed();
     printf("400 threads leave less than 16 MB: %d\n", after < before + (16 << 20));
+
+    printf("numbers like ARM64's instructions: %d\n", like_arm64[0] == 0xD53B9D01 && like_arm64[1] == 0xD51B9C02 && like_arm64[2] == 0xD53BE003);
 
     int monitors = 0;
     EnumDisplayMonitors(nullptr, nullptr, monitor, reinterpret_cast<LPARAM>(&monitors));

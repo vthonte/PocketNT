@@ -19,6 +19,7 @@ a fault behind unaligned accesses: 3 of 3 at its place, 0 wrong
 code changed by unaligned accesses: 20 of 20
 registers of a running thread: 20 of 20 in the program, ended 0
 400 threads leave less than 16 MB: 1
+numbers like ARM64's instructions: 1
 called back: 1
 audio callback: 48000 Hz, 2 channels, 32 bits, waited 0
 OpenGL from x64: clear cc3366ff, uniform 336699cc, err 0

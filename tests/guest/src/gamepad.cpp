@@ -105,6 +105,43 @@ static void xinput(const char* when) {
            g.sThumbLY, g.sThumbRX, g.sThumbRY);
 }
 
+// What the XInput libraries that games bring along ask for, which are older than the one of Windows: the first forms of the state (xinput9_1_0.dll)
+// and of the capabilities (xinput1_1.dll to xinput1_3.dll).
+static void first_forms() {
+    HANDLE f = CreateFileW(L"\\\\?\\usb#vid_045e&pid_028e#pnt0#{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    BYTE which[3] = {1, 1, 0}, state[20] = {}, can[24] = {};
+    DWORD n = 0, m = 0;
+    const BOOL a = DeviceIoControl(f, 0x8000E00C, which + 2, 1, state, sizeof state, &n, nullptr);
+    const BOOL b = DeviceIoControl(f, 0x8000E004, which, 3, can, sizeof can, &m, nullptr);
+    printf("first forms: state %d, %lu bytes, there %d, buttons %02x%02x, triggers %d %d, sticks %d %d; capabilities %d, %lu bytes, type %d %d, motors %x %x\n", a, n,
+           state[0], state[9], state[8], state[10], state[11], *reinterpret_cast<SHORT*>(state + 12), *reinterpret_cast<SHORT*>(state + 14), b, m, can[2], can[3],
+           can[22], can[23]);
+    CloseHandle(f);
+}
+
+// What Windows.Gaming.Input does all the time: it waits for a state that it does not have yet. The state says how long the report is.
+static void waits() {
+    HANDLE f = CreateFileW(L"\\\\?\\usb#vid_045e&pid_028e#pnt0#{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    BYTE want[4] = {2, 1, 0, 2}, b[29] = {};
+    OVERLAPPED o{};
+    o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    for (int i = 0; i < 2; ++i) {
+        DWORD n = 0;
+        const BOOL at_once = DeviceIoControl(f, 0x8000E3AC, want, sizeof want, b, sizeof b, nullptr, &o);
+        const DWORD e = at_once ? 0 : GetLastError();
+        if (i) printf("  the next waits %d,", e == ERROR_IO_PENDING && WaitForSingleObject(o.hEvent, 100) == WAIT_TIMEOUT), send("j 0 4096 9 0 0 0 0 0");
+        const DWORD w = WaitForSingleObject(o.hEvent, 15000);
+        const BOOL ok = GetOverlappedResult(f, &o, &n, FALSE);
+        printf("%s %lu %d: %lu bytes, there %d, report of %d, buttons %02x%02x, trigger %d\n", i ? " then" : "the state now:", w, ok, n, b[2], b[10], b[12], b[11], b[13]);
+    }
+    const BOOL at_once = DeviceIoControl(f, 0x8000E3AC, want, sizeof want, b, sizeof b, nullptr, &o);
+    DWORD n = 0;
+    printf("  given up: %d %d %lu\n", at_once, CancelIo(f), (GetOverlappedResult(f, &o, &n, TRUE), GetLastError()));
+    CloseHandle(f);
+}
+
 static void hid(const WCHAR* path) {
     HANDLE f = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     HIDD_ATTRIBUTES a{};
@@ -220,11 +257,13 @@ int main() {
     }
     pump();
     xinput("then");
+    first_forms();
     if (dev) printf("DirectInput: X %ld Y %ld Z %ld Rx %ld Ry %ld, hat %lu, buttons %d %d %d %d %d %d\n", s.lX, s.lY, s.lZ, s.lRx, s.lRy, s.rgdwPOV[0], s.rgbButtons[0] >> 7,
                     s.rgbButtons[1] >> 7, s.rgbButtons[2] >> 7, s.rgbButtons[3] >> 7, s.rgbButtons[4] >> 7, s.rgbButtons[5] >> 7);
     printf("raw input: came %d, reports %d, the last", g_came, g_reports > 0);
     for (DWORD i = 0; i < g_bytes; ++i) printf(" %02x", g_last[i]);
     puts("");
+    waits();
     send("j 0");
     for (int i = 0; i < 1500 && !g_gone; ++i) pump(), Sleep(10);
     printf("gone %d\n", g_gone);

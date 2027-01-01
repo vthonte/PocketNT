@@ -142,6 +142,7 @@
     <string name="display_restart_about">Новий масштаб почне діяти після перезапуску Windows.</string>
     <string name="bar_mouse">Миша</string>
     <string name="bar_capture">Миша й сенсорна панель лише для Windows</string>
+    <string name="bar_keys">Фізична клавіатура лише для Windows</string>
     <string name="capture_on">Жести трьома й чотирма пальцями на сенсорній панелі та краї екрана тепер працюють для Windows. Щоб повернути вказівник, торкніться екрана або кнопки меню на панелі завдань.</string>
     <string name="capture_off">Миша знову працює і в Android.</string>
     <string name="bar_own_window">В окремому вікні</string>

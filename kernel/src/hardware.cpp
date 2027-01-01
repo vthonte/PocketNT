@@ -7,7 +7,9 @@
 #include <fcntl.h>
 #include <sys/auxv.h>
 #include <sys/statvfs.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -42,33 +44,6 @@ std::string read_file(const char* path) {
     while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ' || out.back() == '\t')) out.pop_back();
     while (!out.empty() && (out.front() == ' ' || out.front() == '\t')) out.erase(out.begin());
     return out;
-}
-
-std::string property(const char* name) {
-    char value[PROP_VALUE_MAX] = {};
-    __system_property_get(name, value);
-    return value;
-}
-
-std::string first_property(std::initializer_list<const char*> names) {
-    for (const char* n : names) {
-        std::string v = property(n);
-        if (!v.empty()) return v;
-    }
-    return {};
-}
-
-std::string first_file(std::initializer_list<const char*> paths) {
-    for (const char* p : paths) {
-        std::string v = read_file(p);
-        if (!v.empty()) return v;
-    }
-    return {};
-}
-
-std::string lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
 }
 
 std::string trim(std::string s) {
@@ -211,6 +186,34 @@ const char* implementer_name(u32 implementer) {
     }
 }
 
+#ifdef __ANDROID__
+std::string property(const char* name) {
+    char value[PROP_VALUE_MAX] = {};
+    __system_property_get(name, value);
+    return value;
+}
+
+std::string first_property(std::initializer_list<const char*> names) {
+    for (const char* n : names) {
+        std::string v = property(n);
+        if (!v.empty()) return v;
+    }
+    return {};
+}
+
+std::string first_file(std::initializer_list<const char*> paths) {
+    for (const char* p : paths) {
+        std::string v = read_file(p);
+        if (!v.empty()) return v;
+    }
+    return {};
+}
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 // Android's ro.soc.model is sometimes the SoC's internal part number rather than its
 // marketing name (Samsung Exynos in particular). These are SoC IDs, not phone models.
 std::string soc_marketing_model(const std::string& part) {
@@ -244,6 +247,7 @@ bool useful_soc_family(const std::string& family) {
         if (std::isalpha(c)) has_alpha = true;
     return has_alpha;
 }
+#endif
 
 bool rank_values(const std::vector<u32>& values, std::vector<u8>& ranks) {
     if (values.empty()) return false;
@@ -269,22 +273,20 @@ HostCpuInfo build_cpu() {
     out.features = info.feature_list;
     if (const char* vendor = implementer_name(out.implementer); vendor && *vendor) out.vendor = vendor;
     if (out.vendor.empty()) out.vendor = "ARM Limited";
-    char ident[128];
-    std::snprintf(ident, sizeof ident, "ARMv8 (64-bit) Family 8 Model %03X Revision %u", out.part & 0xFFF, out.revision & 0xF);
-    out.identifier = ident;
 
-    out.soc_manufacturer = property("ro.soc.manufacturer");
-    out.soc_model = first_property({"ro.hardware.chipname", "ro.product.chipname", "ro.soc.model"});
-    if (out.soc_model.empty()) out.soc_model = first_property({"ro.board.platform", "ro.hardware", "ro.product.board"});
-    out.soc_model = soc_marketing_model(out.soc_model);
+#ifdef __ANDROID__
+    std::string soc_manufacturer = property("ro.soc.manufacturer");
+    std::string soc_model = first_property({"ro.hardware.chipname", "ro.product.chipname", "ro.soc.model"});
+    if (soc_model.empty()) soc_model = first_property({"ro.board.platform", "ro.hardware", "ro.product.board"});
+    soc_model = soc_marketing_model(soc_model);
     std::string soc;
-    if (!out.soc_model.empty()) {
-        std::string model = out.soc_model;
+    if (!soc_model.empty()) {
+        std::string model = soc_model;
         // Linux soc_device sysfs often exposes the SoC family (e.g. "Snapdragon") without needing per-SoC tables.
         const std::string family = read_file("/sys/devices/soc0/family");
         if (useful_soc_family(family) && lower(model).find(lower(family)) == std::string::npos)
             model = family + " " + model;
-        const std::string mfr = soc_marketing_manufacturer(out.soc_manufacturer);
+        const std::string mfr = soc_marketing_manufacturer(soc_manufacturer);
         if (!mfr.empty() && lower(model).find(lower(mfr)) == std::string::npos) {
             soc = mfr + " " + model;
         } else {
@@ -295,13 +297,24 @@ HostCpuInfo build_cpu() {
     if (soc.empty()) soc = !info.hardware.empty() ? info.hardware : !info.model.empty() ? info.model : info.processor;
     if (soc.empty()) soc = "ARMv8 Processor";
     out.name = soc;
+#else
+    if (out.name.empty()) out.name = !info.hardware.empty() ? info.hardware : !info.model.empty() ? info.model : info.processor;
+    if (out.name.empty()) out.name = "Generic Processor";
+#endif
+
+    char ident[128];
 #ifdef __x86_64__
     const ProcessorX64& cpu = cpu_x64();
     out.vendor = cpu.vendor;
     if (!cpu.name.empty()) out.name = cpu.name;
     std::snprintf(ident, sizeof ident, "%s Family %u Model %u Stepping %u", out.vendor == "AuthenticAMD" ? "AMD64" : "Intel64", cpu.family, cpu.model, cpu.stepping);
-    out.identifier = ident;
+#elif defined(__i386__)
+    std::snprintf(ident, sizeof ident, "Intel86 Family %u Model %u Stepping %u", cpu.family, cpu.model, cpu.stepping);
+#else
+    // assuming it's ARM
+    std::snprintf(ident, sizeof ident, "ARMv8 (64-bit) Family 8 Model %03X Revision %u", out.part & 0xFFF, out.revision & 0xF);
 #endif
+    out.identifier = ident;
 
     // Max clocks, and the capacities the scheduler uses to tell big from little cores.
     out.max_mhz.resize(n);
@@ -404,8 +417,10 @@ HostCpuInfo build_cpu() {
 HostSystemInfo build_system() {
     HostSystemInfo out;
     auto prop_or = [](std::initializer_list<const char*> props, std::initializer_list<const char*> files, const char* fallback) {
+#ifdef __ANDROID__
         for (const char* p : props)
             if (std::string v = property(p); !v.empty()) return v;
+#endif
         for (const char* f : files)
             if (std::string v = read_file(f); !v.empty()) return v;
         return std::string(fallback);
@@ -419,17 +434,20 @@ HostSystemInfo build_system() {
     out.family = prop_or({"ro.product.brand"}, {"/sys/class/dmi/id/product_family"}, "");
     out.sku = prop_or({"ro.product.device", "ro.product.name"}, {"/sys/class/dmi/id/product_sku"}, "");
 
+#ifdef __ANDROID__
     std::string release = property("ro.build.version.release");
     std::string build = first_property({"ro.build.display.id", "ro.build.id"});
     if (!release.empty() || !build.empty()) {
         out.bios_version = "Android";
         if (!release.empty()) out.bios_version += " " + release;
         if (!build.empty()) out.bios_version += " (" + build + ")";
-    } else {
+    } else
+#endif
         out.bios_version = prop_or({}, {"/sys/class/dmi/id/bios_version"}, "PocketNT");
-    }
+
     out.version = out.bios_version;
     out.bios_vendor = out.manufacturer;
+#ifdef __ANDROID__
     std::string utc = property("ro.build.date.utc");
     if (!utc.empty()) {
         time_t t = static_cast<time_t>(std::strtoull(utc.c_str(), nullptr, 10));
@@ -440,7 +458,9 @@ HostSystemInfo build_system() {
             out.bios_date = date;
         }
     }
-    if (out.bios_date.empty()) out.bios_date = read_file("/sys/class/dmi/id/bios_date");
+    if (out.bios_date.empty())
+#endif
+        out.bios_date = read_file("/sys/class/dmi/id/bios_date");
 
     struct statvfs st{};
     const char* data = statvfs("/data", &st) == 0 ? "/data" : "/";

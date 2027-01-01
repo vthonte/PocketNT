@@ -19,7 +19,7 @@ APP = pathlib.Path(__file__).resolve().parent.parent / "app/src/com/pocketnt/app
 def programs():
     seven = dict(re.findall(r'String (\w+) = "([^"]+)"', (APP / "SevenZip.java").read_text(encoding="utf-8")))
     text = (APP / "Programs.java").read_text(encoding="utf-8")
-    found = re.findall(r'new Program\("\w+", "([^"]+)",[^;]*?(\d+), \d+, (null|"\w+"|SevenZip\.SHA256), ("[^"]+"|SevenZip\.ADDRESS)\)', text)
+    found = re.findall(r'new Program\("\w+", "([^"]+)",[^;]*?(\d+), \d+, (null|"\w+"|SevenZip\.SHA256),\s*("[^"]+"|SevenZip\.ADDRESS)\)', text)
     if not found or len(found) != text.count("new Program("):
         sys.exit("Programs.java is not as this script expects it")
     value = {"null": None, "SevenZip.SHA256": seven["SHA256"], "SevenZip.ADDRESS": seven["ADDRESS"]}

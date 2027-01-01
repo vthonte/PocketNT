@@ -81,10 +81,16 @@ done
 [ -n "$image" ] || [ $update = 1 ] || command -v curl >/dev/null || fail "curl is not installed."
 [ -f "$here/$needs" ] || fail "$needs is not beside this script: unpack the whole archive."
 
-# windows/ goes into the Windows of a disk, and windows32/ into its part for 32-bit programs, which its Linux does.
+# windows/ goes into the Windows of a disk, and windows32/ into its part for 32-bit programs, which its Linux does. That sees
+# only some folders of the Mac, and not /Applications, where the app usually is. So they are laid beside the disk first.
 drivers_to() {
-    "$here/pocketnt" --disk "$1" --linux /init copy "$here/windows" /data/rootfs/Windows/System32 &&
-        "$here/pocketnt" --disk "$1" --linux /init copy "$here/windows32" /data/rootfs/Windows/SysWOW64 && "$here/pocketnt" --disk "$1" --stop
+    beside=$(mktemp -d "$(cd "$(dirname "$1")" && pwd)/drivers.XXXXXX") || return 1
+    cp -R "$here/windows" "$here/windows32" "$beside/" &&
+        "$here/pocketnt" --disk "$1" --linux /init copy "$beside/windows" /data/rootfs/Windows/System32 &&
+        "$here/pocketnt" --disk "$1" --linux /init copy "$beside/windows32" /data/rootfs/Windows/SysWOW64 && "$here/pocketnt" --disk "$1" --stop
+    copied=$?
+    rm -rf "$beside"
+    return $copied
 }
 drivers_into() {  # Windows, and the name it has or gets: the window's program looks there for whether they are those of this archive
     cp "$here"/windows/* "$1/Windows/System32/"
@@ -143,6 +149,21 @@ fi
 
 # Under another name until it is whole.
 part=$root.part
+# What went wrong is kept for a report, and its last line said.
+if [ "$system" = Darwin ]; then failed="$HOME/Library/Logs/PocketNT/setup.log"; else failed=$root.setup.log; fi
+not_installed() {  # what failed
+    why=$(grep -v '^done ' "$part.log" | tail -1)
+    left=$(df -Pk "$(dirname "$root")" | awk 'NR == 2 { print int($4 / 1024) }')
+    mkdir -p "$(dirname "$failed")"
+    {
+        echo "PocketNT $(cat "$here/version" 2>/dev/null), $system $(uname -r) $(uname -m), $language, $left MB free: $1"
+        cat "$part.log"
+    } >"$failed"
+    clear_part
+    rm -f "$part.log"
+    [ "$left" -ge 1024 ] || fail "Windows was not installed: the disk is full. It needs about 14 GB while it is installed."
+    fail "Windows was not installed: $1${why:+ ($why)}. More is in $failed."
+}
 if [ "$system" = Darwin ]; then
     # An empty file system. The Linux gives it all the room of the file, which takes no more of the Mac's than is in it.
     windows=/data/rootfs
@@ -164,32 +185,20 @@ fi
 trap 'clear_part; exit 130' INT TERM
 
 # pntsetup writes to a file, so what it says of a failure is not lost.
-unpacker list "$image" >"$part.log" 2>&1 || {
-    tail -5 "$part.log" >&2
-    clear_part
-    fail "the image cannot be read."
-}
+unpacker list "$image" >"$part.log" 2>&1 || not_installed "the image cannot be read"
 edition=$(awk -F'\t' -v cpu=$cpu '$2 == "Professional" && $5 == cpu && $7 == "Client" { print $1; exit }' "$part.log")
 [ -n "$edition" ] || {
     clear_part
     fail "the image has no Windows 11 Pro for $for."
 }
 echo "Installing Windows"
-unpacker install "$image" "$edition" "$windows" $edge >"$part.log" || {
-    tail -1 "$part.log" >&2
-    clear_part
-    rm -f "$part.log"
-    fail "Windows was not installed."
-}
-rm -f "$part.log"
+unpacker install "$image" "$edition" "$windows" $edge >"$part.log" 2>&1 || not_installed "unpacking it failed"
 if [ "$system" = Darwin ]; then
-    drivers_to "$part" || {
-        clear_part
-        fail "Windows was not installed."
-    }
+    drivers_to "$part" >>"$part.log" 2>&1 || not_installed "the drivers could not be added"
 else
     drivers_into "$part" "$root"
 fi
+rm -f "$part.log"
 mv "$part" "$root"
 trap - INT TERM
 [ $keep = 1 ] || rm -f "$image"

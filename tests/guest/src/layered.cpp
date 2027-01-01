@@ -67,4 +67,9 @@ int main() {
     ShowWindow(GetWindow(w, GW_CHILD), SW_HIDE);
     RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
     see("with attributes, painted", 250, 50);
+    // Nothing is painted from here on.
+    SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA);
+    see("faded out", 250, 50);
+    SetWindowLongW(w, GWL_EXSTYLE, GetWindowLongW(w, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+    see("not layered any more", 250, 50);
 }

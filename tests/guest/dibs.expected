@@ -50,4 +50,9 @@ compatible with a section of 24 bits: 7x4, 24 bits, line 24, has pixels, a secti
 compatible with a section of 32 bits: 7x4, 32 bits, line 28, has pixels, a section
     first pixel 000000
     0 colours, the same
+tall: made, its last pixel ffffff, the one before 000000
+tall: made, its last pixel ffffff, the one before 000000
+tall: made, its last pixel ffffff, the one before 000000
+tall: made, its last pixel ffffff, the one before 000000
+a list of 144: made
 [exit 0]

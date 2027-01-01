@@ -35,7 +35,8 @@ static DWORD WINAPI sleeper(void*) {
     return 0;
 }
 
-static void CALLBACK called(ULONG_PTR) {}
+static volatile LONG calls;
+static void CALLBACK called(ULONG_PTR n) { InterlockedExchangeAdd(&calls, LONG(n)); }
 
 int main(int argc, char**) {
     LARGE_INTEGER f;
@@ -64,6 +65,11 @@ int main(int argc, char**) {
     printf("a sleep without end %s", g_woke ? "ended" : "lasts");
     QueueUserAPC(called, z, 0);
     printf(", and %s\n", WaitForSingleObject(z, 5000) == WAIT_OBJECT_0 ? "is woken by a call" : "cannot be woken");
+    QueueUserAPC(called, GetCurrentThread(), 1);
+    SleepEx(0, FALSE);
+    bool deferred = calls == 0;
+    DWORD result = SleepEx(0, TRUE);
+    printf("a zero sleep %s\n", deferred && result == WAIT_IO_COMPLETION && calls == 1 ? "runs a call only when alertable" : "failed");
     if (argc > 1) {
         c0 = counter();
         for (int k = 0; k < 100000; ++k) counter();

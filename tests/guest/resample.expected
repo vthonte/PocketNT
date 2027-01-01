@@ -1,0 +1,10 @@
+48000 to 16000 Hz, a tone of 3000: as loud, anything else no, in other pieces the same, all but its end there
+48000 to 16000 Hz, a tone of 9000: gone, anything else no, in other pieces the same, all but its end there
+48000 to 16000 Hz, a tone of 12000: gone, anything else no, in other pieces the same, all but its end there
+48000 to 8000 Hz, a tone of 5000: gone, anything else no, in other pieces the same, all but its end there
+16000 to 48000 Hz, a tone of 5000: as loud, anything else no, in other pieces the same, all but its end there
+24000 to 48000 Hz, a tone of 9000: as loud, anything else no, in other pieces the same, all but its end there
+44100 to 48000 Hz, a tone of 15000: as loud, anything else no, in other pieces the same, all but its end there
+48000 to 44100 Hz, a tone of 23000: gone, anything else no, in other pieces the same, all but its end there
+the rate changes while it runs: smooth
+[exit 0]

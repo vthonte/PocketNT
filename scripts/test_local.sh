@@ -20,7 +20,7 @@ if [ ${#names[@]} -eq 0 ]; then
         case $n in
             video | network) ;;
             pace_gpu | ahead) ;;  # how fast a phone's is
-            gpu | graphics | direct3d | sound | vk_smoke | vk_triangle | vk_objects | vk_draw) [ -z "${GPU:-}" ] || names+=("$n") ;;
+            gpu | graphics | direct3d | sound | loopback | vk_smoke | vk_objects | vk_draw) [ -z "${GPU:-}" ] || names+=("$n") ;;
             atomics | answers | consoleio) [ -n "${X86:-}" ] || names+=("$n") ;;  # these know 64-bit processors and structures only
             *) names+=("$n") ;;
         esac

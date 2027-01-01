@@ -47,7 +47,7 @@ a semaphore: 00000000, 36 of 1000, 8 bytes
 a semaphore: 00000000, 35275944 of 1073741824, 8 bytes
 no memory there: c0000005 c0000005 c0000005, then 0
 started: 1, runs its file: 0, by id 0, another with the same content: c0000001
-rights: to read only c0000022, limited c0000022; length c0000004, no file c0000008, a process c0000024
+rights: to read only c0000022, to execute only c0000022, limited c0000022; length c0000004, no file c0000008, a process c0000024
 renamed: 1, runs it 0, what has its name now c0000001; this process: c0000001
 ended: c0000001
     ImagePath    REG_EXPAND_SZ    %SystemRoot%\System32\svchost.exe -k LocalService -p

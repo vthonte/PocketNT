@@ -5,6 +5,7 @@
 #include <string>
 
 #include "../fs.hpp"
+#include "../log.hpp"
 #include "../win32k/host.hpp"
 
 namespace pn {
@@ -26,6 +27,8 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
     if (what.compare(0, 7, "http://") != 0 && what.compare(0, 8, "https://") != 0 && what.compare(0, 7, "mailto:") != 0) {
         ResolvedPath rp;
         const NTSTATUS s = resolve_nt_path(dos_to_nt(text.substr(tab + 1)), rp);
+        if (verb == u"mount" && (!nt_success(s) || !rp.exists))
+            PN_INFO("[disc] mount '%s': status %08x, exists %d, host '%s'", what.c_str(), s, rp.exists, rp.host.c_str());
         if (!nt_success(s)) return s;
         if (!rp.exists) return st::OBJECT_NAME_NOT_FOUND;
         what = rp.host;

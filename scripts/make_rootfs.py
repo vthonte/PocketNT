@@ -59,7 +59,7 @@ explorer.exe notepad.exe regedit.exe WindowsShell.Manifest System32/en-US System
 # Windows Update's agent needs.
 # Extracted on their own, so that a stage made before they were wanted gets them too.
 LATER = """Microsoft.NET/FrameworkArm64 Microsoft.NET/assembly/GAC_MSIL Microsoft.NET/assembly/GAC_Arm64
-assembly/GAC_MSIL assembly/GAC_Arm64 assembly/GAC_64 System32/WindowsPowerShell System32/wbem Media System32/spool/drivers/color
+assembly/GAC_MSIL assembly/GAC_Arm64 assembly/GAC_64 System32/WindowsPowerShell System32/wbem System32/Dism Media System32/spool/drivers/color
 Microsoft.NET/Framework64 Microsoft.NET/assembly/GAC_64 System32/CatRoot System32/catroot2
 System32/Speech SysWOW64/Speech System32/Speech_OneCore SysWOW64/Speech_OneCore
 Speech/Common Speech/Engines/TTS Speech/Engines/Lexicon Speech_OneCore/Engines/TTS
@@ -68,6 +68,7 @@ UUS/arm64/en-US/wuapicore.dll.mui UUS/arm64/{lang}/wuapicore.dll.mui""".split()
 
 EDGE = "Program Files (x86)/Microsoft/Edge"
 MENU = "ProgramData/Microsoft/Windows/Start Menu"
+COMMON = "Program Files/Common Files"  # OLE DB and ADO, above all
 
 AUDIO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "guest", "pntaudio.dll")
 DRIVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "guest", "pntd3d.dll")
@@ -236,6 +237,11 @@ def main():
             ["/Windows/System32/config/" + h for h in HIVES] + ["/Users/Default/NTUSER.DAT",
              "--dest-dir=" + extra, "--no-acls", "--nullglob", "--preserve-dir-structure"])
 
+    if not a.small:
+        if not os.path.isdir(os.path.join(stage, COMMON)):
+            run(["wimlib-imagex", "extract", a.image, a.index, "/" + COMMON, "--dest-dir=" + stage, "--no-acls",
+                 "--nullglob", "--preserve-dir-structure"])
+        copy_tree(os.path.join(stage, COMMON), os.path.join(a.out, COMMON))
     if a.edge:
         if not os.path.isdir(os.path.join(stage, EDGE)):
             run(["wimlib-imagex", "extract", a.image, a.index, "/" + EDGE, "--dest-dir=" + stage, "--no-acls",

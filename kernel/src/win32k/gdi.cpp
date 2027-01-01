@@ -241,7 +241,7 @@ void make_stock_objects(Table& t) {
     auto bm = std::make_shared<Bitmap>();           // the 1x1 monochrome bitmap of a new memory DC
     bm->width = bm->height = 1;
     bm->bpp = 1;
-    bm->pixels.assign(1, 0);
+    bm->pixels = Pixels(1);
     put(21, bm);
     fill_server_brushes(server_info(), [&](u32 color) {
         t.mu.unlock();
@@ -253,7 +253,8 @@ void make_stock_objects(Table& t) {
     auto check = std::make_shared<Bitmap>();
     check->width = check->height = 8;
     check->bpp = 1;
-    for (int i = 0; i < 64; ++i) check->pixels.push_back((i + i / 8) & 1 ? 0xFFFFFF : 0);
+    check->pixels = Pixels(64);
+    for (int i = 0; i < 64; ++i) check->pixels[i] = (i + i / 8) & 1 ? 0xFFFFFF : 0;
     auto gray = new_brush(3, 0);
     gray->pattern = check;
     t.mu.unlock();
@@ -274,6 +275,9 @@ void gdi_connect() {
     make_stock_objects(t);
     for (u32 i = 0; i < 22; ++i) *gp<u64>(base + 0x1800b0 + 8 * i) = stock_object(i);  // GetStockObject's table
     *gp<u32>(base + 0x180094) = 1;              // the language pack: gdi32 shapes text itself (Uniscribe)
+    // How often the display has changed (GdiEntry13). It is never 0 on Windows, and DXGI asks for the refresh rate only where it differs from its
+    // own 0: without it, a program that wants a picture's statistics divides by zero.
+    *gp<u32>(base + 0x180090) = 1;
     *gp<u64>(process().peb + 0xF8) = base;      // PEB->GdiSharedHandleTable
     PN_INFO("[gdi] handle table at %llx", (unsigned long long)base);
 }
@@ -293,13 +297,13 @@ NTSYS(NtGdiCreateSolidBrush) { return gdi_insert(new_brush(0, c.arg32(0) & 0xFFF
 NTSYS(NtGdiCreateBitmap) {
     i32 w = static_cast<i32>(c.arg32(0)), h = static_cast<i32>(c.arg32(1));
     u32 planes = c.arg32(2), bpp = c.arg32(3);
-    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+    if (!bitmap_fits(w, h)) return 0;
     auto b = std::make_shared<Bitmap>();
     b->width = w;
     b->height = h;
     b->planes = static_cast<u16>(planes);
     b->bpp = static_cast<u16>(bpp * planes);
-    b->pixels.assign(size_t(w) * h, 0);
+    b->pixels = Pixels(size_t(w) * h);
     if (u64 bits = c.arg(4)) {  // rows of the given format, each padded to 16 bits
         u32 stride = ((u32(w) * b->bpp + 15) / 16) * 2;
         for (i32 y = 0; y < h; ++y) {

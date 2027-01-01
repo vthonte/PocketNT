@@ -293,6 +293,25 @@ static void versions(HDC dc, HGLRC old) {
     printf("version 9: %d\n", make(dc, nullptr, high) != nullptr);
 }
 
+// The buffer in the program's memory, with all four arguments: x64 programs once lost the first.
+static void mapped() {
+    const auto map = (PFNGLMAPBUFFERRANGEPROC)wglGetProcAddress("glMapBufferRange");
+    const auto unmap = (PFNGLUNMAPBUFFERPROC)wglGetProcAddress("glUnmapBuffer");
+    const auto read = (PFNGLGETBUFFERSUBDATAPROC)wglGetProcAddress("glGetBufferSubData");
+    GLuint b;
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    static const char text[4096] = "0123456789";
+    glBufferData(GL_ARRAY_BUFFER, sizeof text, text, GL_DYNAMIC_DRAW);
+    BYTE* p = (BYTE*)map(GL_ARRAY_BUFFER, 4, 8, GL_MAP_WRITE_BIT | GL_MAP_READ_BIT);
+    char now[11] = {};
+    if ((size_t)p > 0x10000) printf("mapped: %.3s", p), p[1] = '!';
+    const int gone = unmap(GL_ARRAY_BUFFER);
+    read(GL_ARRAY_BUFFER, 0, 10, now);
+    printf(", unmapped: %d, now %s", gone, now);
+    p = (BYTE*)map(GL_ARRAY_BUFFER, 4090, 8, GL_MAP_READ_BIT);
+    printf(", too far: %d, error: %x\n", p != nullptr, glGetError());
+}
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     WNDCLASSW c{};
@@ -342,6 +361,7 @@ int main() {
     SwapBuffers(dc);
     shown(w, "window, larger", 299, 0);
     shaders();
+    mapped();
     textures();
     versions(dc, r);
     wglMakeCurrent(nullptr, nullptr);

@@ -124,6 +124,7 @@
     <string name="display_restart_about">新しい拡大率は、Windows の再起動後に有効になります。</string>
     <string name="bar_mouse">マウス</string>
     <string name="bar_capture">マウスとトラックパッドを Windows 専用にする</string>
+    <string name="bar_keys">物理キーボードを Windows 専用にする</string>
     <string name="capture_on">トラックパッドの 3 本指・4 本指の操作と画面の端は、Windows 専用になりました。ポインターを Android に戻すには、画面かタスク バーのメニュー ボタンをタップしてください。</string>
     <string name="capture_off">マウスを再び Android でも使えるようになりました。</string>
     <string name="bar_own_window">別のウィンドウで開く</string>

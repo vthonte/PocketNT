@@ -124,6 +124,7 @@
     <string name="display_restart_about">Noua scară a ecranului se va aplica după repornirea Windows.</string>
     <string name="bar_mouse">Mouse</string>
     <string name="bar_capture">Mouse și touchpad doar pentru Windows</string>
+    <string name="bar_keys">Tastatură fizică doar pentru Windows</string>
     <string name="capture_on">Gesturile cu trei și patru degete pe touchpad și marginile ecranului sunt acum pentru Windows. Ca să recuperezi cursorul, atinge ecranul sau butonul de meniu din bara de activități.</string>
     <string name="capture_off">Mouse-ul este din nou folosit și de Android.</string>
     <string name="bar_own_window">În fereastră proprie</string>

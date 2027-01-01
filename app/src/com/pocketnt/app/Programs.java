@@ -50,9 +50,15 @@ final class Programs {
         SEVEN_ZIP,
     };
 
+    /** OpenSSH for Windows (arm64), the client: unpacked into System32\OpenSSH by get.cmd, where ssh gets it from. */
+    private static final Program OPENSSH = new Program("openssh", "OpenSSH", R.string.program_ssh, "openssh.zip", "",
+            5, 20, "698c6aec31c1dd0fb996206e8741f4531a97355686b5431ef347d531b07fcd42",
+            "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-ARM64.zip");
+
     private static final Program[] EVERYDAY = {
         new Program("everything", "Everything", R.string.program_find, "everything.zip", "Everything/Everything.exe",
                 2, 10, "23dca1a64574bf30c9988bbaf5f1d201a0ec7ee9a15e12270ae92a52183cccc8", "https://www.voidtools.com/Everything-1.4.1.1032.ARM64.zip"),
+        OPENSSH,
     };
 
     private final PanelActivity a;
@@ -77,6 +83,7 @@ final class Programs {
     }
 
     private boolean has(Program p) {
+        if (p == OPENSSH) return new File(root, "Windows/System32/OpenSSH/ssh.exe").isFile();
         return new File(root, "Program Files/" + p.exe).isFile();
     }
 
@@ -205,7 +212,10 @@ final class Programs {
                     return;
                 }
                 if (then != null) then.run();
-                else a.launch("C:\\Windows\\System32\\cmd.exe\t/c\t" + run);
+                else if (p == OPENSSH) {
+                    // The shell gives cmd a visible console. Keep it at the prompt after get.cmd runs ssh.
+                    a.launch("pntshell.exe\trun\tC:\\Windows\\System32\\cmd.exe\t/k " + run);
+                } else a.launch("C:\\Windows\\System32\\cmd.exe\t/c\t" + run);
             });
         }, "pocketnt-program").start();
     }

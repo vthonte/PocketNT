@@ -5,6 +5,7 @@
 #include <sys/auxv.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "cpu.hpp"
@@ -68,7 +69,8 @@ const ProcessorX64& cpu_x64() {
     return cpu;
 }
 
-bool can_write_fs() { return getauxval(AT_HWCAP2) & 2; }  // HWCAP2_FSGSBASE
+// HWCAP2_FSGSBASE. POCKETNT_OLD_CPU=1 makes a newer processor behave as one without.
+bool can_write_fs() { return (getauxval(AT_HWCAP2) & 2) && !std::getenv("POCKETNT_OLD_CPU"); }
 
 void setup_processor(u8* k) {
     constexpr u32 kFeatures = 0x274, kXState = 0x3D8;

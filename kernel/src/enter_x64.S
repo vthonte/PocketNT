@@ -47,29 +47,42 @@ pn_back:
     .p2align 4
 pn_signal_begin:
 
+// The labels in both are their own: a jump over one of them, to a 5 after it, must not end inside.
 // rax = the base of FS; needs 8 bytes at (%rsp) and changes rcx, r11, rdi, rsi
 .macro get_fs
     testl   $1, pn_fsgsbase(%rip)
-    jz      1f
+    jz      81f
     rdfsbase %rax
-    jmp     2f
-1:  movl    $0x1003, %edi               // ARCH_GET_FS
+    jmp     82f
+81: movl    $0x1003, %edi               // ARCH_GET_FS
     movq    %rsp, %rsi
     movl    $158, %eax                  // arch_prctl
     syscall
     movq    (%rsp), %rax
-2:
+82:
 .endm
 // The base of FS = rsi; changes rax, rcx, r11, rdi
 .macro set_fs
     testl   $1, pn_fsgsbase(%rip)
-    jz      1f
+    jz      91f
     wrfsbase %rsi
-    jmp     2f
-1:  movl    $0x1002, %edi               // ARCH_SET_FS
+    jmp     92f
+// Without WRFSBASE: a 32-bit TEB has a descriptor in the LDT (trap_x64.cpp), whose selector gives FS its base.
+91: xorl    %ecx, %ecx
+93: cmpl    pn_ldt_count(%rip), %ecx
+    jae     95f
+    leaq    pn_ldt_base(%rip), %rax
+    cmpq    %rsi, (%rax,%rcx,8)
+    je      94f
+    incl    %ecx
+    jmp     93b
+94: leal    7(,%rcx,8), %ecx            // in the LDT, ring 3
+    movl    %ecx, %fs
+    jmp     92f
+95: movl    $0x1002, %edi               // ARCH_SET_FS
     movl    $158, %eax
     syscall
-2:
+92:
 .endm
 
 // A signal's handler: the real one is in pn_handlers.
@@ -134,7 +147,7 @@ pn_signal_entry:
 
 // void pn_segment(void);  Gives this thread's FS the selector of Linux' data segment and leaves its base as it is. 32-bit code cannot
 // use a segment without a selector, whatever its base is, and WRFSBASE, with which wow64cpu.dll and set_fs change that, does not give it
-// one. (QEMU's own processor does not mind; real ones do.) ARCH_SET_FS would take it away again: 32-bit programs need WRFSBASE.
+// one. (QEMU's own processor does not mind; real ones do.) ARCH_SET_FS would take it away again. Without WRFSBASE set_fs uses the LDT instead.
     .global pn_segment
     .type pn_segment, @function
 pn_segment:

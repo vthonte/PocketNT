@@ -65,5 +65,22 @@ int main(int argc, char** argv) {
     RegCloseKey(k);
     HKEY m;
     printf("not for others: %ld\n", RegLoadKeyW(HKEY_LOCAL_MACHINE, L"PntTest", kMoved) ? 1L : RegOpenKeyW(HKEY_LOCAL_MACHINE, L"PntTest", &m));
+    // Such a hive can be unloaded by its name.
+    if (!load(kFile, k)) {
+        struct Name { USHORT length, room; WCHAR* text; };
+        struct Attributes { ULONG length; HANDLE root; Name* name; ULONG flags; void *security, *quality; };
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        auto query = reinterpret_cast<LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*)>(reinterpret_cast<void*>(GetProcAddress(nt, "NtQueryKey")));
+        auto unload = reinterpret_cast<LONG(NTAPI*)(Attributes*, ULONG)>(reinterpret_cast<void*>(GetProcAddress(nt, "NtUnloadKey2")));
+        struct { ULONG bytes; WCHAR text[300]; } full{};
+        ULONG used = 0;
+        LONG s = query(k, 3, &full, sizeof full, &used);  // KeyNameInformation
+        RegCloseKey(k);
+        Name name{USHORT(full.bytes), USHORT(full.bytes), full.text};
+        Attributes at{sizeof at, nullptr, &name, 0x40, nullptr, nullptr};
+        printf("unloaded: %08lx %08lx", s, unload(&at, 0));
+        printf(", again %ld", load(kFile, k));
+        printf(", answer %lu\n", number(k, L"Software\\Test", L"Answer"));
+    }
     return 0;
 }

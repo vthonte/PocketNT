@@ -117,6 +117,7 @@ neither is one that crashed or hung twice before it had drawn anything: the phon
 `POCKETNT_VULKAN_DRIVER=/path/to/driver.so` chooses one in a shell; without it nothing is looked for. `POCKETNT_VULKAN_STRICT=1` does without
 the phone's own if that one does not load.
 
+In an app that can be debugged, lines of `NAME=VALUE` in `files/environment.txt` are such variables, too.
 `POCKETNT_VULKAN=1` registers the Vulkan driver for Windows programs (`driver/vkicd`), which is not finished. `POCKETNT_D3D9=warp` has the
 processor draw Direct3D 9.
 
@@ -158,6 +159,7 @@ Environment variables for debugging:
 | `POCKETNT_COUNT=10` | every that many seconds, which services each process called most, how long they took, and how many faults were dealt with |
 | `POCKETNT_VERBOSE=2` | the level that `-v` stands for, also in the app, which gives no other |
 | `POCKETNT_HRTRACE=a.dll,b.dll` | every failing result these modules' status checks see |
+| `POCKETNT_HRRANGE=1a000-2f000` | with `POCKETNT_HRTRACE`: only the checks between these addresses of the module, for one that is so large that tracing all of it takes too long |
 | `POCKETNT_BREAK=a.dll+rva,...` | the registers whenever this code is reached |
 | `POCKETNT_BREAKMEM=1` | with `POCKETNT_BREAK`, also the memory around what `x2` points to |
 | `POCKETNT_NO_COUNTER=1` | on Linux: a read of the processor's cycle counter that the kernel has not replaced ends the program, as it ends some virtual machines |
@@ -176,7 +178,13 @@ Environment variables for debugging:
 | `POCKETNT_GPU_CACHE=FILE` | where the pipelines that the GPU's driver has made are kept; without it `rootfs.pipelines`, beside the root |
 | `POCKETNT_GPU_CRASH=N` | for tests: the GPU process crashes while it makes the n-th pipeline, as some drivers do; the next one leaves that pipeline out |
 | `POCKETNT_GPU_SPIRV=DIR` | the SPIR-V of every shader is written there, for `spirv-dis` and `spirv-val` of the NDK |
-| `POCKETNT_GPU_LACKS=null,d24` | the GPU is one without these: `null` descriptors, instance `divisor`, `demote`, 24 bits of depth (`d24`), texels of alpha alone (`a8`), images of three 32-bit numbers (`rgb32`), of four bits a colour in the order that Direct3D has (`4444`), the block formats 1 to 3 (`bc`), 4 and 5 (`rgtc`), 6 and 7 (`bptc`), typed buffers that begin at any 16 bytes (`align`: only at 64), images it can compress (`compression`), vertex buffers that keep their strides (`strides`: older drivers of Mali mix them up), typed buffers of more than 65536 texels in one view (`texels`: PowerVR has no more), geometry shaders (`geometry`: Metal), stream output (`streams`: Metal), draws of as many vertices as were streamed out (`streamed`: Mali), clip distances (`clip`: Mali). `zero`: new images are magenta, which shows who counts on zeros |
+| `POCKETNT_GPU_STEPS=DIR` | each thing that is drawn or computed is waited for, and the shaders of the last one are written there: for finding what stops a GPU. Very slow |
+| `POCKETNT_FAILED_SPIRV=DIR` | the shaders of a pipeline that the GPU's driver refused are kept there, as they were and in other words |
+| `POCKETNT_VK_DIAG=1` | `pntvk` logs what it found and the calls that fail |
+| `POCKETNT_VK_LACKS=VK_EXT_a,VK_EXT_b` | Vulkan programs get a GPU without these extensions |
+| `POCKETNT_GL_FAILED=DIR` | OpenGL shaders that were not understood are written there |
+| `POCKETNT_GL_COMPUTE=DIR` | every OpenGL compute shader is written there, as HLSL |
+| `POCKETNT_GPU_LACKS=null,d24` | the GPU is one without these: `null` descriptors, instance `divisor`, `demote`, 24 bits of depth (`d24`), texels of alpha alone (`a8`), images of three 32-bit numbers (`rgb32`), of four bits a colour in the order that Direct3D has (`4444`), the block formats 1 to 3 (`bc`; `transcode`: nor ASTC in the place of BC1), 4 and 5 (`rgtc`), 6 and 7 (`bptc`), typed buffers that begin at any 16 bytes (`align`: only at 64), images it can compress (`compression`), vertex buffers that keep their strides (`strides`: older drivers of Mali mix them up), typed buffers of more than 65536 texels in one view (`texels`: PowerVR has no more), geometry shaders (`geometry`: Metal), stream output (`streams`: Metal), draws of as many vertices as were streamed out (`streamed`: Mali), clip distances (`clip`: Mali). `zero`: new images are magenta, which shows who counts on zeros |
 
 `--system` runs a program as the system account, as services run.
 
@@ -201,17 +209,21 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `pace`, `pace_gpu` | Programs that present with a sync interval, in a window and to DirectComposition, draw as many frames as the display shows, and slower ones no fewer than they can: with WARP, and with the GPU |
 | `signed` | Windows' own files are signed: their catalogs, and the database that finds the right one |
 | `layouts` | What the keys of 15 keyboard layouts type, with Shift, AltGr, Caps Lock and accents |
-| `direction` | Editors receive distinct left and right Shift scan codes and key states with Ctrl, and the keyboard stays the same |
-| `langswitch` | Alt+Shift changes the keyboard language and optional Ctrl+Shift cycles keyboards within a language. The focused window hears `WM_INPUTLANGCHANGE` |
+| `direction` | With the Ctrl+Shift switch off, editors receive distinct left and right Shift scan codes and key states with Ctrl, and the keyboard stays the same |
+| `langswitch` | Alt+Shift changes the keyboard language and Ctrl+Right Shift / Ctrl+Left Shift go to the next / previous keyboard. The focused window hears `WM_INPUTLANGCHANGE` |
 | `modes` | Screens of another size: the list, and going there and back through GDI, DirectDraw, Direct3D 9 (32 and 16 bits) and DXGI |
 | `clock` | The performance counter and the precise times, against each other and across threads. `clock.exe x` also measures what asking costs |
 | `timer` | The frequency that the processor says is the one that Windows says, whichever core a program runs on, and locks hold that many threads fight for, as ntdll counts on that frequency there |
 | `sound` | Playing by WASAPI, waveOut, DirectSound and Media Foundation, and what comes out |
+| `wavenames` | A wave device says which audio endpoint it is, as `waveOutMessage` and `waveInMessage` ask |
+| `loopback` | Low-latency WASAPI buffers, loopback capture of what plays, smooth start/stop ramps, and no sound from memory that a program never wrote |
 | `speech` | Windows speaks a text aloud |
 | `shortdib` | Bitmaps with less memory than their headers say |
 | `stackend` | The end of a stack is an exception that programs can handle |
 | `nesting` | Messages from the kernel inside each other, 60 deep |
+| `objectinfo` | `GetUserObjectInformation`: the name, the kind and the flags of a desktop, and the error when there is too little room |
 | `fixeddll` | A DLL that can be at one address only gets it |
+| `resample` | Sound at another rate than the device's: a tone comes out as loud as it went in, and no other tone with it |
 | `forms` | A WinForms and a WPF window, compiled on the device: controls act, pixels are right |
 | `msi` | A package made on the device, with a part for 32-bit programs, is installed and removed, also as a program opens it |
 | `changes` | Directory change notifications, file attributes and times |
@@ -231,7 +243,9 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `video` | A Direct3D device for video, and what 11.1 added: part of a view cleared, constants from an offset |
 | `textscale` | Text under a world transform that enlarges, as Qt draws it |
 | `owners` | Whose the folders of Windows are, and what users may do there |
+| `useracl` | A file a program creates in the user's own folder: its owner and DACL are the user, SYSTEM and Administrators, and no one else |
 | `folders` | The folders every Windows has are there: the common files, the public ones, the user's |
+| `records` | OLE DB and ADO are there: a table in memory gets three records and sorts them |
 | `packet` | Characters that no key stands for |
 | `typing` | What Android's keyboard types reaches a program with a low-level keyboard hook, as Remote Desktop is, as keys with scan codes |
 | `scrolling` | What a window's scroll bars tell programs, and the list of its properties |
@@ -240,8 +254,14 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `scrollover` | A window that scrolls below a child that stays, as a list below its header, does not take the picture of the child along |
 | `scrollpaint` | A window that scrolls, or clears its ground, is not seen before the program has painted; what moves is right |
 | `regiondc` | A device context for a region draws within it, whatever the program selects as its clip region later |
+| `sixteen` | Text on a texture of 16 bits through the DC that Direct3D makes of its memory; statistics of frames |
+| `sameserial` | The volume's number is the same whether a file is asked for it by its name or by a handle |
+| `monitorof` | The monitor as a window sees it, with and without the taskbar, and its points on the screen |
+| `fullmode` | A window that fills the screen stays there when the screen gets another size |
+| `barscale` | The display gets another scale: the taskbar is drawn in all of its new height as soon as it has it |
 | `placement` | `GetWindowPlacement` with a work area smaller than the screen; the least size of a window |
 | `taskbar` | A taskbar of another program takes the place of ours and gives it back: the work area and maximized windows |
+| `startscale` | Start is open and the display gets another scale: it closes, also with a menu open in it, and can be opened again. For another size of the screen it stays |
 | `iconplaces` | The desktop's icons are where they were after Refresh and after it starts again, also those that the shell itself has moved, and none lies on another one |
 | `dragged` | Programs that draw their own title bar have Windows move or size the window, and name no place for it |
 | `snapped` | A window that is dragged to an edge of the screen gets half of it, or all, and its own size again when it is dragged away |
@@ -255,8 +275,13 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `addresses` | Code runs at every address below 4 GB that a program can have it at, in 32-bit programs too |
 | `resources` | Files opened only for their resources, also those for another processor, in 32-bit programs too |
 | `threads` | Suspending, inspecting, redirecting and ending threads |
+| `signals` | Signals while hundreds of threads wait for something else: none is lost, who waits longest is first, and they are as quick as without |
 | `newapc` | APCs for a thread that has just been made run before its own routine |
 | `killed` | Threads are terminated while their code is being translated, and new code still runs |
+| `crashlog` | Programs end by mistake in eight ways, and the kernel writes down which one, what it was and where |
+| `dying` | Handles are taken out of programs that are just ending, and the session goes on |
+| `unmasked` | A thread starts with no exception of floating point wanted, in x64 programs, too |
+| `readback` | x64 code that reads after it has written does not wait for the write, unless the processor is too old for that |
 | `threadends` | Threads leave no memory behind, whichever way they end, so that a 32-bit program does not run out of room for new ones |
 | `earlystop` | Threads can be suspended and looked at from their first moment on, while the processors are busy |
 | `firsthand` | A program that hears of every exception first, as Java does, hears of none from Windows' own libraries |
@@ -280,12 +305,15 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `setcursor` | A program moves the mouse: the window there hears of it, once, and a game that keeps it in the middle is not told without end; a timer and a letter say where the mouse is, and a tooltip comes |
 | `times` | The processor time of processes, threads and jobs, also of those that have ended |
 | `maximize` | `SC_MAXIMIZE` sent to a hidden window, with and without the maximized style |
+| `todesktop` | A hidden child moved to the desktop with `SetParent`: it and the windows raised after it stay behind the topmost ones |
+| `reframe` | A frame that changed: only the frame is painted again, and what is in it where the client area became another one, the program asks for it (`WVR_REDRAW`) or the window has another shape |
 | `style` | The visual style is there when the user is logged on before it is loaded |
 | `themedparts` | A part of a themed frame looks as it does in the whole one: a group box that leaves its text out, a button, the page of a tab |
 | `protect` | Data protected as the first thing in a session, when `lsass.exe` is only starting |
 | `dpi` | What programs are told on a screen with 192 DPI, also those that free user32 and load it again |
 | `look` | What windows and controls look like; pictures stretched and scrolled; regions of polygons |
 | `datagrams` | Datagrams that come at once wait until the program reads them; asking for a socket's events again and again slows nothing down |
+| `refused` | Datagrams to a place where nobody listens: a receive says so, and nothing if the program has turned that off; sends go on |
 
 ```bash
 ./scripts/test_gpu.sh

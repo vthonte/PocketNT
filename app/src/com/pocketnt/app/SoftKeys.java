@@ -135,6 +135,18 @@ final class SoftKeys extends FrameLayout {
 
     void close() {
         if (getVisibility() != VISIBLE) return;
+        giveWay();
+        release();
+    }
+
+    /** Nothing covers the place below the desktop any more, unless this keyboard is what comes next. */
+    void release() {
+        if (getVisibility() != VISIBLE) reserve(0);
+    }
+
+    /** Android's keyboard takes the place of this one, which stays reserved until that one goes, too. */
+    void giveWay() {
+        if (getVisibility() != VISIBLE) return;
         reset();
         clipboard.removePrimaryClipChangedListener(changed);
         setVisibility(GONE);
@@ -184,10 +196,10 @@ final class SoftKeys extends FrameLayout {
                 "text/html", "UTF-8", null);
     }
 
-    // Only a portrait dock reserves space. Keep it across IME switches until
-    // rotation or switching to a floating keyboard clears the reservation.
+    // Only a portrait dock reserves space. Keep it while Android's keyboard is there instead, so that
+    // Windows does not change its resolution twice. Closing, rotation or a floating keyboard clears it.
     private void reserve(int height) {
-        if (height == panel.getPaddingBottom() || !(host instanceof MainActivity)) return;
+        if (embedded || height == panel.getPaddingBottom() || !(host instanceof MainActivity)) return;
         panel.setPadding(0, 0, 0, height);
         panel.post(host::onSize);
     }
@@ -222,10 +234,17 @@ final class SoftKeys extends FrameLayout {
             if (text != null) active(() -> panel.softText(text));
         }
 
+        @JavascriptInterface public void hide() {
+            active(SoftKeys.this::close);
+        }
+
         @JavascriptInterface public void ime() {
             active(() -> {
-                close();
+                giveWay();
                 panel.showKeyboard(true);
+                postDelayed(() -> {  // it may not come, as with a keyboard with keys
+                    if (!host.keyboardShown) release();
+                }, 1500);
             });
         }
 

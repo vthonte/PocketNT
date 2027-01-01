@@ -139,6 +139,7 @@
     <string name="display_restart_about">新的显示缩放将在重新启动 Windows 后生效。</string>
     <string name="bar_mouse">鼠标</string>
     <string name="bar_capture">鼠标和触控板只给 Windows 用</string>
+    <string name="bar_keys">实体键盘只给 Windows 用</string>
     <string name="capture_on">现在触控板的三指、四指手势和屏幕边缘都归 Windows。点一下屏幕，或点任务栏上的菜单按钮，就能拿回指针。</string>
     <string name="capture_off">鼠标重新和 Android 共用。</string>
     <string name="bar_own_window">独立窗口</string>
@@ -257,6 +258,7 @@
     <string name="programs_basics">基本程序</string>
     <string name="programs_everyday">日常工具</string>
     <string name="program_find">按名称查找文件</string>
+    <string name="program_ssh">通过 SSH 连接另一台计算机</string>
     <string name="program_there">已安装</string>
     <string name="program_size">%1$d MB</string>
     <string name="program_about">将从 %1$s 下载（约 %2$d MB），然后安装到 Windows。安装时最多需要 %3$d MB 可用空间，完成后会释放一部分。</string>

@@ -64,6 +64,7 @@ final class PanelView extends View {
     private final Rect caret = new Rect(), caretWindow = new Rect();
     private String composing = "";
     private String typed;  // how much of it Windows has already, null where it is drawn here
+    private String sent = "";  // what the keyboard has committed where the caret is
     private float unit = 1;  // how many of Windows' pixels one at 96 DPI is
     private final CursorArt cursorArt = new CursorArt();
 
@@ -214,8 +215,25 @@ final class PanelView extends View {
         else type(s);
         composing = "";
         typed = null;
+        sent += s;
+        if (sent.length() > 400) sent = sent.substring(sent.length() - 200);
         if (externalTouchpad && externalSync != null) externalSync.onComposing("");
         invalidate();
+    }
+
+    /**
+     * The input method takes up again the last `length` characters that it has committed, to go on with them: after "example." some do so to
+     * make "example.com" of it. Windows has them already, and only what changes is typed.
+     */
+    private boolean again(int length) {
+        if (link == null) return false;
+        if (!composing.isEmpty()) composed(composing);
+        if (length <= 0 || length > sent.length()) return false;
+        String s = sent.substring(sent.length() - length);
+        for (int i = 0; i < length; i++) if (Character.isWhitespace(s.charAt(i))) return false;
+        sent = sent.substring(0, sent.length() - length);
+        typed = composing = s;
+        return true;
     }
 
     /** Makes s of what Windows has. */
@@ -245,6 +263,7 @@ final class PanelView extends View {
             composed(composing);
             getContext().getSystemService(InputMethodManager.class).restartInput(this);
         }
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) sent = "";  // the caret may be elsewhere now
         return super.dispatchTouchEvent(e);
     }
 
@@ -260,6 +279,7 @@ final class PanelView extends View {
         if (b == null || getWidth() <= 0 || getHeight() <= 0) return;
         float scale = updateDst();
         Link.draw(canvas, b, dst, paint);
+        if (link != null) link.drawDirect(canvas, dst.left, dst.top, dst.width() / b.getWidth(), dst.height() / b.getHeight(), paint);
         if (!composing.isEmpty() && typed == null) drawComposing(canvas, scale);
         if (ownPointer() && (!pointerHidden || hasPointerCapture())) drawCursor(canvas);
         tellPointer();
@@ -288,11 +308,11 @@ final class PanelView extends View {
             padRect.set(margin, topPad, vw - margin, vh - bottomPad);
             float radius = dp(18);
             padPaint.setStyle(Paint.Style.FILL);
-            padPaint.setColor(lightPad ? 0xFFF8FAFC : 0xFF11161F);
+            padPaint.setColor(lightPad ? 0xFFFAFAFA : 0xFF1A1A1A);
             canvas.drawRoundRect(padRect, radius, radius, padPaint);
             padPaint.setStyle(Paint.Style.STROKE);
             padPaint.setStrokeWidth(dp(1));
-            padPaint.setColor(lightPad ? 0xFFC1CEDB : 0xFF232C3D);
+            padPaint.setColor(lightPad ? 0xFFD0D0D0 : 0xFF333333);
             canvas.drawRoundRect(padRect, radius, radius, padPaint);
 
             float cx = padRect.centerX();
@@ -1811,7 +1831,7 @@ final class PanelView extends View {
     private void matchKeyboard() {
         Configuration c = getResources().getConfiguration();
         boolean keys = c.keyboard == Configuration.KEYBOARD_QWERTY && c.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
-        composeKeys(keys && !externalTouchpad && !caret.isEmpty() && composes());
+        composeKeys(keys && !externalTouchpad && !keysForWindows && !caret.isEmpty() && composes());
         if (onlyAsked || externalTouchpad || keys) return;
         if (caret.isEmpty()) {
             if (byItself && keyboardWanted) showKeyboard(false);
@@ -1822,6 +1842,21 @@ final class PanelView extends View {
             tapTime = 0;
             showKeyboard(true);
         }
+    }
+
+    private boolean keysForWindows;  // no letter of a keyboard with keys goes to Android's input method
+
+    void keysForWindows(boolean on) {
+        keysForWindows = on;
+        matchKeyboard();
+    }
+
+    static boolean hasKeyboard() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d != null && !d.isVirtual() && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) return true;
+        }
+        return false;
     }
 
     private boolean composingKeys;  // the letters of a keyboard with keys go to the input method first, and none is on the screen
@@ -1853,6 +1888,7 @@ final class PanelView extends View {
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
         out.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_ACTION_NONE;
+        sent = "";
         return new BaseInputConnection(this, false) {
             // What the keyboard composes (pinyin, word suggestions) is drawn at the caret
             // and sent once the keyboard commits it; without a caret it is sent at once.
@@ -1869,6 +1905,11 @@ final class PanelView extends View {
             }
 
             @Override
+            public boolean setComposingRegion(int start, int end) {
+                return again(Math.abs(end - start));
+            }
+
+            @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
                 composed(text.toString());
                 return true;
@@ -1878,6 +1919,7 @@ final class PanelView extends View {
             public boolean deleteSurroundingText(int before, int after) {
                 // The preedit is drawn locally. Surrounding text belongs to Windows.
                 if (before < 0 || after < 0 || link == null) return false;
+                sent = after > 0 ? "" : sent.substring(0, Math.max(0, sent.length() - before));
                 for (int i = 0; i < before; i++) link.press(8);
                 for (int i = 0; i < after; i++) link.press(46);
                 return true;
@@ -1885,6 +1927,12 @@ final class PanelView extends View {
 
             @Override
             public boolean sendKeyEvent(KeyEvent event) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    int c = event.getUnicodeChar();
+                    if (event.getKeyCode() == KeyEvent.KEYCODE_DEL) sent = sent.substring(0, Math.max(0, sent.length() - 1));
+                    else if (c > 32) sent += new String(Character.toChars(c));
+                    else if (!KeyEvent.isModifierKey(event.getKeyCode())) sent = "";
+                }
                 if (event.getAction() == KeyEvent.ACTION_DOWN) PanelView.this.onKeyDown(event.getKeyCode(), event);
                 if (event.getAction() == KeyEvent.ACTION_UP) PanelView.this.onKeyUp(event.getKeyCode(), event);
                 return true;
@@ -1913,7 +1961,17 @@ final class PanelView extends View {
     @Override
     public boolean onKeyPreIme(int keyCode, KeyEvent event) {
         if (link == null || !fromKeyboard(event) || event.isSystem()) return super.onKeyPreIme(keyCode, event);
-        if (event.getAction() == KeyEvent.ACTION_UP) return held.containsKey(keyCode) && onKeyUp(keyCode, event);
+        final boolean first = (keyboardWanted || composingKeys) && !keysForWindows && composes();  // the input method has the first look
+        final boolean shift = keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT;
+        // Shift is for both: a tap of it alone switches many input methods between two scripts.
+        if (event.getAction() == KeyEvent.ACTION_UP) return held.containsKey(keyCode) && onKeyUp(keyCode, event) && !(shift && first);
+        if (keyCode == KeyEvent.KEYCODE_SPACE && event.isCtrlPressed() && event.isAltPressed()) {
+            if (event.getRepeatCount() == 0) {
+                link.key(0, true);
+                toggleKeyboard();
+            }
+            return true;
+        }
         if (layoutSwitchChord(event)) {
             link.key(0, true);  // cancel a tap of Alt or a pending Windows chord even if the IME takes Space
             removeCallbacks(matchKeyboard);
@@ -1921,12 +1979,17 @@ final class PanelView extends View {
             return false;
         }
         // Either key can come first. If the IME takes Shift, Windows only sees Alt or Ctrl.
-        if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
-                || keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT
+        if (shift) return onKeyDown(keyCode, event) && !first;
+        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT
                 || keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT)
             return onKeyDown(keyCode, event);
         if (!composing.isEmpty() || virtualKey(keyCode) == 0) return false;
-        if ((keyboardWanted || composingKeys) && !commandHeld(event)
+        // Some show what they compose in a window of their own and do not tell: Backspace, Esc and the arrows may be for that.
+        // What they do not want comes to onKeyDown.
+        if (first && !commandHeld(event) && (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_ENTER
+                || (keyCode >= KeyEvent.KEYCODE_DPAD_UP && keyCode <= KeyEvent.KEYCODE_DPAD_RIGHT)
+                || keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN)) return false;
+        if ((keyboardWanted || composingKeys) && !keysForWindows && !commandHeld(event)
                 && (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_CAPS_LOCK || event.getUnicodeChar() != 0))
             return false;
         return onKeyDown(keyCode, event);
@@ -1935,6 +1998,9 @@ final class PanelView extends View {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (link == null) return super.onKeyDown(keyCode, event);
+        // Shift, which Windows has already when the input method lets it through.
+        if (fromKeyboard(event) && event.getRepeatCount() == 0 && held.containsKey(keyCode)
+                && (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT)) return true;
         if (handleKeyDown(link, held, keyCode, event)) return true;
         return super.onKeyDown(keyCode, event);
     }

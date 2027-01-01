@@ -39,7 +39,7 @@ A download that was interrupted goes on where it stopped. Windows is in `~/Libra
 - **Update.** A newer app gives Windows its new drivers by itself.
 
 If something goes wrong, attach `~/Library/Logs/PocketNT/kernel.log` to your [report](https://github.com/everettjf/PocketNT/issues/new/choose);
-`kernel.last.log` is that of the start before. To remove everything, delete the app and the folder in `Application Support`.
+`kernel.last.log` is that of the start before, and `setup.log` that of an installation which failed. To remove everything, delete the app and the folder in `Application Support`.
 
 ## The command
 

@@ -1,38 +1,46 @@
 # Vulkan for Windows programs
 
-Tracked under [issue #132](https://github.com/everettjf/PocketNT/issues/132) (*Games and emulators* for PocketNT 0.3).
+Programs that draw with Vulkan themselves, such as games and emulators, draw with the phone's GPU since 0.6.0: those for ARM64, x64
+and x86. The driver is there by itself and nothing has to be turned on ([#132](https://github.com/everettjf/PocketNT/issues/132)).
 
-## Architecture
+## How a call gets to the GPU
 
-PocketNT runs Windows Vulkan programs on the host Vulkan driver by keeping the guest Windows ICD and the host daemon separate, using the same `memfd` ring + `SOCK_SEQPACKET` transport pattern as `driver/gpu/` and `driver/umd/`:
+A Windows program cannot load the host's Vulkan. So there are two halves, which share memory:
 
 ```text
-Direct3D:  program -> d3d11.dll    -> pntd3d.dll ──memfd ring + arenas───► pntgpu -> Host Vulkan
-Vulkan:    program -> vulkan-1.dll -> pntvk.dll  ──memfd ring + dma_buf──► pntvk  -> Host Vulkan
+program -> vulkan-1.dll -> pntvk.dll  ==shared memory==>  pntvk -> the host's Vulkan
 ```
 
-A Windows process cannot link against the host's `libvulkan.so` directly, so `pntvk.dll` (and `pntvk64.dll`, registered via `C:\Windows\System32\pntvk.json` and `D3DKMTQueryAdapterInfo` `VulkanDriverName`) implements the Khronos Vulkan ICD interface and forwards calls through the kernel `PNVK` `D3DKMTEscape` bridge to `pntvk`.
+- **`pntvk.dll`** (`driver/vulkan/guest.cpp`) is the driver that Khronos' loader, `vulkan-1.dll`, finds through `pntvk.json`. Only
+  that loader is not ours: programs bring it, or it comes with Windows. `pntvk64.dll` is for x64 programs, `pntvk32.dll` for x86.
+- **`pntvk`** (`driver/vulkan/host.cpp`) has the host's Vulkan. One runs for each program that uses it and ends with it, so what a
+  program does wrong stays its own, and all it leaves behind is freed.
+- **The kernel** (`kernel/src/win32k/vulkan.cpp`) starts `pntvk`, maps the GPU's memory into the program, and brings finished
+  images to the program's window.
 
-## Components
+The shared memory has 16 channels (`driver/vulkan/protocol.hpp`). A thread takes one, writes its call there and waits for the answer
+in the same place, so one that compiles a shader for a second does not hold up the others. The commands of a command buffer stay on
+the Windows side until it is complete, and go over at once.
 
-- `driver/common/vk_protocol.hpp`: shared wire format (`Header`, `Escape`, `Op`, query/command payloads, and validation helpers).
-- `driver/vulkan/icd_dll.cpp`, `icd_client.{hpp,cpp}`, `pntvk.def`, `pntvk.json`: Windows Vulkan ICD (`pntvk.dll`, `pntvk64.dll`, `pntvk32.dll`).
-- `driver/vulkan/main.cpp`, `daemon_loop.{hpp,cpp}`, `server_dispatch.{hpp,cpp}`, `ring.hpp`, `handle_table.hpp`, `triangle.{hpp,cpp}`: host **`pntvk`** daemon (`libpntvk.so` on Android). Supports `pntvk --probe` and `pntvk --triangle`.
-- `kernel/src/win32k/vulkan.{hpp,cpp}`, `dxgk.cpp`, `registry.cpp`, `fs.cpp`: `PNVK` kernel escape bridge (`MapMemoryFd`, `Query`, `Present`, `Wake`/`Wait`), `Khronos\Vulkan\Drivers` registration, `VulkanDriverName` `REG_MULTI_SZ` query, and `.dll`-only x64 redirection in `System32`.
-- `tests/guest/vk_{smoke,triangle,objects,draw}.cmd` & `tests/guest/src/vk_*.cpp`: guest tests covering discovery, offscreen rendering, object lifecycles, and swapchain presentation.
+## What is generated
 
-## Supported capabilities
+Vulkan has hundreds of calls and structures. The code that carries them is written by `driver/vulkan/generate.py` from `vk.xml`,
+Khronos' description of Vulkan, and is in the repository under `driver/vulkan/gen/`. Numbers, sizes and handles have the same form for
+32-bit programs as for 64-bit ones (`coder.hpp`). To add an extension, add its name to `EXTENSIONS` in `generate.py` and run it.
+What needs more than carrying is by hand in `guest.cpp` and `host.cpp`: memory, command buffers, windows.
 
-- Vulkan 1.1 core discovery, pipelines (graphics + compute), descriptor sets, samplers, image views (with swizzles), dynamic states, push constants, render passes (`RenderPass` & `RenderPass2`), transfer/blit/clear/resolve commands, queries, and `VK_KHR_win32_surface` / `VK_KHR_swapchain` windowed presentation (including `VK_ERROR_OUT_OF_DATE_KHR` on resize).
-- Real pass-through (advertised only when the underlying host driver supports both extension and feature, with strict `vkCreateInstance` / `vkCreateDevice` extension and feature validation):
-  - `VK_KHR_dynamic_rendering` (`vkCmdBeginRendering` / `vkCmdEndRendering`)
-  - `VK_KHR_timeline_semaphore` (`vkSignalSemaphore`, `vkWaitSemaphores`, `vkGetSemaphoreCounterValue`)
-  - `VK_KHR_buffer_device_address` (`vkGetBufferDeviceAddress`)
-  - `VK_KHR_separate_depth_stencil_layouts`
-  - `VK_EXT_scalar_block_layout`, `VK_KHR_depth_stencil_resolve`, `VK_KHR_create_renderpass2`
-- Zero-copy `vkMapMemory` over exported `dma-buf` (`VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf`) mapped directly into guest address space via `Escape::MapMemoryFd`, with automatic dirty-span shadow fallback on drivers that do not support `dma-buf` export. If an allocation falls back to non-exportable memory (for example on a non-UMA `DEVICE_LOCAL`-only heap), `BindBufferMemory` recreates the unbound `VkBuffer` without `VkExternalMemoryBufferCreateInfo` so binding remains spec-compliant (`VUID-vkBindBufferMemory-memory-02726`).
+## What there is
 
-## Limits
+- Vulkan 1.3, or what the GPU's driver has if that is less, with its features and limits.
+- The extensions in `generate.py`, each only if the GPU's driver has it, and windows (`VK_KHR_win32_surface`, `VK_KHR_swapchain`).
+- Pipelines that PowerVR's driver refuses are tried again with their shaders in other words (`driver/common/spirv.hpp`).
 
-- Games that require a kernel anti-cheat driver cannot run on PocketNT.
-- 32-bit x86 (`pntvk32.dll`) is built by `scripts/build_driver.sh`, but WOW64 ICD registration (`SysWOW64\pntvk.json` / `WOW6432Node` / `VulkanDriverNameWow`) is intentionally disabled until `pntvk32.dll` is brought to parity with ARM64 and x64, so 32-bit apps fall back cleanly to Direct3D/OpenGL.
+## What there is not
+
+- Sharing memory or semaphores with other programs or with Direct3D, video, ray tracing.
+- Vulkan on a Mac.
+
+## Looking into it
+
+`pntvk --probe` says which GPU there is. The variables are in [development.md](development.md): `POCKETNT_VK_DIAG=1` tells what was found
+and which calls fail. The tests are `vk_smoke`, `vk_objects` and `vk_draw`.

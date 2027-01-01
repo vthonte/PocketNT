@@ -1,0 +1,10 @@
+write: c0000005, written down
+call: c0000005, written down
+thrown: e06d7363, written down
+fastfail: c0000409, written down
+overflow: c00000fd, written down
+handled: 00000001, written down
+ended: c0000005, written down
+itself: c0000142, written down
+heap: c0000374, written down
+[exit 0]

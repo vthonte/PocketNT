@@ -13,7 +13,6 @@ pipeline that blends: 0
 commands: 0
 drawn: 0
 mapped: 0
-mapped twice: 1
 picture copied: 0
 buffer copied: 0
 mapped: 0
@@ -25,6 +24,5 @@ right of the scissor: 0,0,255,255
 part, left: 255,0,0,255
 part, right: 0,0,255,255
 part, between rows: 7,7,7,7
-commands that are gone: 1
 done
 [exit 0]

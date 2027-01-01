@@ -124,6 +124,7 @@
     <string name="display_restart_about">A nova escala da tela será aplicada quando o Windows for reiniciado.</string>
     <string name="bar_mouse">Mouse</string>
     <string name="bar_capture">Mouse e touchpad só para o Windows</string>
+    <string name="bar_keys">Teclado físico só para o Windows</string>
     <string name="capture_on">Os gestos com três e quatro dedos no touchpad e as bordas da tela agora são do Windows. Para recuperar o ponteiro, toque na tela ou no botão de menu da barra de tarefas.</string>
     <string name="capture_off">O mouse voltou a ser compartilhado com o Android.</string>
     <string name="bar_own_window">Em janela própria</string>

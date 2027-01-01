@@ -16,12 +16,13 @@ kinds=(
     "xclipse:POCKETNT_GPU_MEMORY=plain POCKETNT_GPU_LACKS=rgtc,bptc,d24"
     "adreno:POCKETNT_GPU_LACKS=align"
     "mali:POCKETNT_GPU_MEMORY=imported POCKETNT_GPU_LACKS=clip,divisor,streamed,bc,rgtc,bptc,compression"
+    "mali-plain:POCKETNT_GPU_MEMORY=imported POCKETNT_GPU_LACKS=clip,divisor,streamed,bc,rgtc,bptc,transcode,compression"
     "mali-null:POCKETNT_GPU_MEMORY=imported POCKETNT_GPU_LACKS=null,divisor,streamed,bc,rgtc,bptc,compression"
     "dmabuf:POCKETNT_GPU_MEMORY=dmabuf POCKETNT_GPU_LACKS=demote"
     "no-geometry:POCKETNT_GPU_LACKS=geometry,streams"
     "vulkan11:POCKETNT_GPU_OLD=1"
     "vulkan11-mali:POCKETNT_GPU_OLD=1 POCKETNT_GPU_MEMORY=imported POCKETNT_GPU_LACKS=null,divisor,streamed,bc,rgtc,bptc"
-    "vulkan11-bare:POCKETNT_GPU_OLD=1 POCKETNT_GPU_LACKS=null,divisor,d24,4444,rgb32,demote,texels"
+    "vulkan11-bare:POCKETNT_GPU_OLD=1 POCKETNT_GPU_LACKS=null,divisor,d24,4444,rgb32,demote,texels,spirv14,reset"
 )
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -34,6 +35,8 @@ known() {  # a scene that may differ: it no longer counts
 one() {  # directory, name:environment
     local name=${2%%:*} env=${2#*:}
     adb shell "cd $1 && $env timeout 120 ./pocketnt --root rootfs C:\\\\t\\\\gpu.exe 2>&1" </dev/null | tr -d '\r' >"$tmp/$name.out" || true
+    # The scene with BC1 is of random bytes: as ASTC such blocks are not the same, and mali-plain is there for them.
+    [[ $(adb shell "cd $1 && $env ./pntgpu --probe 2>&1" </dev/null || true) == *"BC1 as ASTC"* ]] && known BC1
     # Three scenes show what we cannot do for such a GPU. How many instances an indirect draw has only the GPU knows: without divisors each has
     # data of its own then. And on Mali only its geometry shaders can say into which layer they draw.
     # Without clip distances there are none that cull either, and pixel shaders stand in only for those that clip.

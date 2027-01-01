@@ -428,10 +428,12 @@ NTSYS(NtCreateUserProcess) {
     // A program for the console that is started without a word about its standard handles, and without inheriting any, gets ours.
     // The low two bits: 0 never, 1 if it is for this subsystem, 2 always; then a bit for each handle that is none to pass on.
     if ((std_info & 3) == 2 || ((std_info & 3) == 1 && sec->img.subsystem == std_subsystem)) {
-        const u64 mine = *gp<u64>(process().peb + 0x20);  // ProcessParameters
-        if (!(std_info & 4)) spec.std_in = *gp<u64>(mine + kStdIn);
-        if (!(std_info & 8)) spec.std_out = *gp<u64>(mine + kStdOut);
-        if (!(std_info & 16)) spec.std_err = *gp<u64>(mine + kStdErr);
+        // A 32-bit program has set them in its own PEB, for example when it got a console, and the other one knows nothing of it.
+        const u64 mine = g_wow ? *gp<u32>(process().peb + kWowPeb + 0x10) : *gp<u64>(process().peb + 0x20);  // ProcessParameters
+        auto handle = [&](u64 at, u64 at32) { return g_wow ? static_cast<u64>(static_cast<i64>(*gp<i32>(mine + at32))) : *gp<u64>(mine + at); };
+        if (!(std_info & 4)) spec.std_in = handle(kStdIn, 0x18);
+        if (!(std_info & 8)) spec.std_out = handle(kStdOut, 0x1C);
+        if (!(std_info & 16)) spec.std_err = handle(kStdErr, 0x20);
     }
     spec.console = *gp<u64>(pp + kConsoleHandle);
     spec.console_flags = *gp<u32>(pp + 0x18);

@@ -1,5 +1,6 @@
 // Cursors and icons: user objects any process of the session can draw. The bitmaps a program
 // hands over belong to it, so their pixels are copied into the session.
+#include <algorithm>
 #include <cstring>
 
 #include "../log.hpp"
@@ -270,7 +271,8 @@ static u64 set_icon_data(Call& c) {
     // hbmColor@0x28, hbmAlpha@0x30, ...}
     u32 flags = *gp<u32>(p + 0x18);
     ci->shared = (flags & 0x80 /*CURSORF_LRSHARED*/) || (flags & 0x8);
-    if (!(flags & 0x2)) {}  // CURSORF_ICON is told when the object is made
+    // What it is, whatever was said as the object was made: a class's small icon, which user32 copies from the large one.
+    if (const u16 rt = *gp<u16>(p + 0x10); rt == 1 /*RT_CURSOR*/ || rt == 3 /*RT_ICON*/) ci->icon = rt == 3;
     ci->hot_x = *gp<i16>(p + 0x1c);
     ci->hot_y = *gp<i16>(p + 0x1e);
     if (ci->shared && !ci->res_id && ci->res_name.empty()) ci->shared = false;
@@ -312,7 +314,7 @@ NTSYS(NtUserGetIconInfo) {
         // the height as it copies an icon.
         mask->height = color && !c.arg32(5) ? cy : 2 * cy;
         mask->bpp = 1;
-        mask->pixels.assign(size_t(cx) * mask->height, 0);
+        mask->pixels = Pixels(size_t(cx) * mask->height);
         for (size_t i = 0; i < f.mask.size(); ++i) {
             mask->pixels[i] = (f.mask[i] & 1) ? 0xFFFFFF : 0;
             if (!color) mask->pixels[i + f.mask.size()] = (f.mask[i] & 2) ? 0xFFFFFF : 0;
@@ -327,7 +329,8 @@ NTSYS(NtUserGetIconInfo) {
             b->width = cx;
             b->height = cy;
             b->bpp = 32;
-            b->pixels.assign(f.color.begin(), f.color.end());
+            b->pixels = Pixels(f.color.size());
+            std::copy(f.color.begin(), f.color.end(), b->pixels.data());
             *gp<u64>(p + 0x18) = gdi_insert(b);
         }
     }

@@ -3,7 +3,7 @@
 //
 // A process registers one event. When a state it subscribed to changes, the event is set, and ntdll
 // collects what is new with NtGetCompleteWnfStateSubscription. Data scopes are not kept apart: there
-// is one user and one session. States that Windows keeps across restarts begin empty here.
+// is one user and one session. States that Windows keeps across restarts begin empty here, but for those of its first setup.
 #include <unistd.h>
 
 #include <algorithm>
@@ -31,6 +31,8 @@ bool online() {
     auto all = interfaces();
     return std::any_of(all.begin(), all.end(), [](auto& i) { return i.gateway; });
 }
+// Windows' first setup is over, 4 bytes each, as a PC has them. OOBEComplete goes by the first.
+constexpr u64 kSetupOver[] = {0x0D83063EA3BC2475ull, 0x41960B29A3BC0C75ull};
 constexpr NTSTATUS kNoMoreEntries = 0x8000001A;
 
 struct WnfState {
@@ -49,6 +51,9 @@ struct Shared {
     svector<Subscription> subscriptions;
     u64 next_id = 1;
     u32 next_name = 1;
+    Shared() {
+        for (u64 name : kSetupOver) states[name] = {1, {1, 0, 0, 0}};
+    }
 };
 
 Shared& shared() { return shared_state<Shared>(SLOT_WNF); }  // the ke lock guards it; call before taking that

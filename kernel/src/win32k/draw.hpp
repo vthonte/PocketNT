@@ -130,6 +130,7 @@ struct Painter {
     Rect place(const Rect& r) const { return flip ? Rect{axis - r.right, r.top, axis - r.left, r.bottom} : r; }
     Painter(u32* pixels, i32 width, i32 height, const Rect& clip);  // any picture, such as the screen
     Dc d;
+    u32 at(i32 x, i32 y) const;  // the color there now, 0 outside
     void fill(const Rect& r, u32 pixel);
     void fill(const Rect& r, u32 pixel, const Rect& clip);
     void text(const Rect& clip, i32 x, i32 y, const std::u16string& s, u32 pixel, bool bold = false);

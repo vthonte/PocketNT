@@ -3,6 +3,7 @@
 #include <asm/sigcontext.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <string>
 
+#include "crash.hpp"
 #include "boot.hpp"
 #include "cpu.hpp"
 #include "debug.hpp"
@@ -104,6 +106,7 @@ void raise_exception(ucontext_t* uc, const ExceptionRecord& rec) {
         logf("[exception] %08x at %llx: no room on the stack, terminating", rec.ExceptionCode,
              (unsigned long long)rec.ExceptionAddress);
         dump_state(uc, 0);
+        crash_ends(uc, "ended by an exception, with no room left on its stack:", rec.ExceptionCode, &rec);
         exit_process(rec.ExceptionCode);
     }
     std::memcpy(gp<void>(sp), &ctx, sizeof(ctx));
@@ -574,6 +577,7 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
                 logf("[fastfail] code %llu at pc=%llx on thread %d", (unsigned long long)uc->uc_mcontext.regs[0],
                      (unsigned long long)pc, (int)gettid());
                 dump_state(uc, 0);
+                crash_ends(uc, crash_fast_fail(uc->uc_mcontext.regs[0]).c_str(), 0xC0000409);
                 exit_process(0xC0000409);
             }
             if (imm == 0xF004) {
@@ -606,6 +610,7 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
             break;
         }
     }
+    crash_seen(uc, rec);
     raise_exception(uc, rec);
 }
 

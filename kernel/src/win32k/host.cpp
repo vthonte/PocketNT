@@ -55,8 +55,10 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "../../../driver/common/camera.hpp"
+#include "../crash.hpp"
 #include "../../../driver/common/sound.hpp"
 #include "../boot.hpp"
 #include "../fs.hpp"
@@ -68,6 +70,7 @@
 #include "../nt/pad.hpp"
 #include "../nt/power.hpp"
 #include "draw.hpp"
+#include "gpu.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
@@ -135,6 +138,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 struct Client {
     int fd = -1;
     bool known = false, gone = false, fresh = false;
+    bool rgba = false;  // client requested pre-swizzled R8G8B8A8 shared frame
     u64 view = 0;
     i32 w = 0, h = 0;  // what it asks for
     std::atomic<u32> new_dpi{0};
@@ -146,6 +150,7 @@ struct Client {
     int memory = -1;
     u8* frame = nullptr;
     i32 frame_w = 0, frame_h = 0;
+    std::vector<u32> compose_buf;  // BGRA scratch when view && rgba so DrawnCaret stays in BGRA
     Rect caret, caret_in;
     bool away = false;  // a view that was not drawn, since nobody saw it
     DrawnCaret drawn;
@@ -159,7 +164,14 @@ struct Client {
     Rect unseen;           // of a view: what changed since it was drawn
     u64 told_at = 0;
     bool late = false;     // it took too long to copy, and is not waited for until it has caught up
+    int ahb_fd = -1;       // companion SOCK_SEQPACKET for direct AHardwareBuffer handles
+    bool direct_shown = false;
+    std::vector<std::string> direct_msgs;  // queued "H ..." lines to send on fd from compose thread
     ~Client() {
+        if (ahb_fd >= 0) {
+            ::close(ahb_fd);
+            if (session_has(SLOT_DISPLAY)) display().direct_clients.fetch_sub(1, std::memory_order_acq_rel);
+        }
         if (frame) munmap(frame, kFrameHeader + size_t(frame_w) * frame_h * 4);
         if (memory >= 0) ::close(memory);
         if (fd >= 0) ::close(fd);
@@ -167,6 +179,149 @@ struct Client {
 };
 std::mutex g_clients_mu;
 std::vector<std::shared_ptr<Client>> g_clients;
+
+struct DirectPacket {
+    std::vector<u8> data;
+    std::vector<int> fds;
+    ~DirectPacket() {
+        for (int fd : fds) ::close(fd);
+    }
+};
+
+bool recv_direct_packet(int sock, DirectPacket& out) {
+    out.data.resize(4096);
+    alignas(cmsghdr) char ctl[CMSG_SPACE(16 * sizeof(int))] = {};
+    iovec io{out.data.data(), out.data.size()};
+    msghdr m{};
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    m.msg_control = ctl;
+    m.msg_controllen = sizeof ctl;
+    ssize_t n;
+    do n = ::recvmsg(sock, &m, MSG_CMSG_CLOEXEC);
+    while (n < 0 && errno == EINTR);
+    if (n <= 0) return false;
+    out.data.resize(static_cast<size_t>(n));
+    for (cmsghdr* c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        const size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < count; ++i) {
+            int fd = -1;
+            std::memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+            if (fd >= 0) out.fds.push_back(fd);
+        }
+    }
+    return true;
+}
+
+bool send_direct_packet(int sock, const DirectPacket& in) {
+    iovec io{const_cast<u8*>(in.data.data()), in.data.size()};
+    std::vector<char> ctl(in.fds.empty() ? 0 : CMSG_SPACE(in.fds.size() * sizeof(int)), 0);
+    msghdr m{};
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    if (!in.fds.empty()) {
+        m.msg_control = ctl.data();
+        m.msg_controllen = ctl.size();
+        cmsghdr* c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(in.fds.size() * sizeof(int));
+        std::memcpy(CMSG_DATA(c), in.fds.data(), in.fds.size() * sizeof(int));
+    }
+    ssize_t n;
+    do n = ::sendmsg(sock, &m, MSG_NOSIGNAL);
+    while (n < 0 && errno == EINTR);
+    return n == static_cast<ssize_t>(in.data.size());
+}
+
+void accept_direct_android(int listener) {
+    for (;;) {
+        int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd < 0) {
+            ::usleep(100000);
+            continue;
+        }
+        ucred who{};
+        socklen_t n = sizeof who;
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) != 0 || who.uid != getuid()) {
+            ::close(fd);
+            continue;
+        }
+        u64 view_hwnd = 0;
+        ssize_t got;
+        do got = ::recv(fd, &view_hwnd, sizeof view_hwnd, 0);
+        while (got < 0 && errno == EINTR);
+        if (got != sizeof view_hwnd) {
+            ::close(fd);
+            continue;
+        }
+        bool attached = false;
+        for (int tries = 0; !attached && tries < 20; ++tries) {
+            {
+                std::lock_guard lk(g_clients_mu);
+                for (auto it = g_clients.rbegin(); it != g_clients.rend(); ++it) {
+                    auto& c = *it;
+                    if (c->gone || c->view != view_hwnd || c->ahb_fd >= 0) continue;
+                    c->ahb_fd = fd;
+                    attached = true;
+                    if (session_has(SLOT_DISPLAY)) {
+                        display().direct_next_id.fetch_add(1, std::memory_order_relaxed);  // it has none of the images made before
+                        display().direct_clients.fetch_add(1, std::memory_order_acq_rel);
+                    }
+                    break;
+                }
+            }
+            if (!attached) ::usleep(10000);
+        }
+        if (!attached) ::close(fd);
+    }
+}
+
+void accept_direct_guest(int listener) {
+    for (;;) {
+        int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd < 0) {
+            ::usleep(100000);
+            continue;
+        }
+        ucred who{};
+        socklen_t n = sizeof who;
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) != 0 || who.uid != getuid()) {
+            ::close(fd);
+            continue;
+        }
+        DirectSwapWire wire{};
+        ssize_t got;
+        do got = ::recv(fd, &wire, sizeof wire, 0);
+        while (got < 0 && errno == EINTR);
+        if (got != sizeof wire || !wire.swap_id || wire.count == 0 || wire.count > ::gpu::kDirectSlots) {
+            ::close(fd);
+            continue;
+        }
+        std::vector<DirectPacket> pkts(wire.count);
+        bool ok = true;
+        for (u32 i = 0; ok && i < wire.count; ++i) ok = recv_direct_packet(fd, pkts[i]);
+        ::close(fd);
+        if (!ok) continue;
+        const std::string msg = numbers('H', {static_cast<i32>(wire.swap_id), static_cast<i32>(wire.width),
+                                              static_cast<i32>(wire.height), static_cast<i32>(wire.count)});
+        bool any = false;
+        {
+            std::lock_guard lk(g_clients_mu);
+            for (auto& c : g_clients) {
+                if (c->gone || c->ahb_fd < 0) continue;
+                bool sent = true;
+                for (u32 i = 0; sent && i < wire.count; ++i) sent = send_direct_packet(c->ahb_fd, pkts[i]);
+                if (sent) {
+                    c->direct_msgs.push_back(msg);
+                    any = true;
+                }
+            }
+        }
+        if (any && session_has(SLOT_DISPLAY)) display().ev.notify_all();
+    }
+}
 
 std::vector<std::shared_ptr<Client>> clients() {
     std::lock_guard lk(g_clients_mu);
@@ -720,8 +875,10 @@ void look_at(Client& c, std::vector<std::string>& out) {
     }
     Rect k, in;
     if (!caret_position(k, &in)) {
-        const u8* frame = c.view ? c.frame : g_frame;
-        if (!frame || !c.drawn.position(reinterpret_cast<const u32*>(frame + kFrameHeader), c.view ? c.frame_w : g_w, c.view ? c.frame_h : g_h, k, in)) k = in = Rect{};
+        const u32* px = c.view ? (c.rgba && !c.compose_buf.empty() ? c.compose_buf.data()
+                                                                   : (c.frame ? reinterpret_cast<const u32*>(c.frame + kFrameHeader) : nullptr))
+                               : (g_frame ? reinterpret_cast<const u32*>(g_frame + kFrameHeader) : nullptr);
+        if (!px || !c.drawn.position(px, c.view ? c.frame_w : g_w, c.view ? c.frame_h : g_h, k, in)) k = in = Rect{};
     }
     if (std::memcmp(&k, &c.caret, sizeof k) != 0 || std::memcmp(&in, &c.caret_in, sizeof in) != 0) {
         c.caret = k;
@@ -777,6 +934,32 @@ void look_at(Client& c, std::vector<std::string>& out) {
 
 bool send_frame(Client& c, int memory, i32 w, i32 h);
 
+void swap_rb_rect(u32* dst, const u32* src, i32 stride, const Rect& r) {
+    for (i32 y = r.top; y < r.bottom; ++y) {
+        const size_t off = size_t(y) * stride + r.left;
+        swap_rb_row(dst + off, src + off, r.width());
+    }
+}
+
+bool ensure_client_frame(Client& c, i32 w, i32 h, const char* name) {
+    if (w <= 0 || h <= 0) return false;
+    if (c.frame && c.frame_w == w && c.frame_h == h) return true;
+    if (c.frame) munmap(c.frame, kFrameHeader + size_t(c.frame_w) * c.frame_h * 4);
+    if (c.memory >= 0) ::close(c.memory);
+    const size_t size = kFrameHeader + size_t(w) * h * 4;
+    c.memory = static_cast<int>(syscall(SYS_memfd_create, name, 1 /*MFD_CLOEXEC*/));
+    c.frame = nullptr;
+    c.frame_w = w;
+    c.frame_h = h;
+    if (c.memory < 0 || ftruncate(c.memory, static_cast<off_t>(size)) != 0) return false;
+    void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, c.memory, 0);
+    if (p == MAP_FAILED) return false;
+    c.frame = static_cast<u8*>(p);
+    if (c.view && c.rgba) c.compose_buf.assign(size_t(w) * h, 0);
+    else c.compose_buf.clear();
+    return true;
+}
+
 // Gives the screen and the views the sizes they are to have.
 void arrange(std::vector<std::shared_ptr<Client>>& all) {
     static std::vector<std::shared_ptr<Client>> before;
@@ -786,7 +969,8 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
                 c->fresh = false;
                 if (c->w > 0) own_screen(c->w, c->h, c->new_dpi.exchange(0));
                 g_w = screen_w(), g_h = screen_h();
-                send_frame(*c, kFrameFd, g_w, g_h);
+                if (c->rgba && !ensure_client_frame(*c, g_w, g_h, "pocketnt-rgba")) c->rgba = false;
+                send_frame(*c, c->rgba ? c->memory : kFrameFd, g_w, g_h);
             }
         return;
     }
@@ -814,17 +998,7 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
                 vw = screen_w(), vh = screen_h();
             if (vw <= 0 || vh <= 0) continue;
             if (vw != c->frame_w || vh != c->frame_h || !c->frame) {
-                if (c->frame) munmap(c->frame, kFrameHeader + size_t(c->frame_w) * c->frame_h * 4);
-                if (c->memory >= 0) ::close(c->memory);
-                const size_t size = kFrameHeader + size_t(vw) * vh * 4;
-                c->memory = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-view", 1 /*MFD_CLOEXEC*/));
-                c->frame = nullptr;
-                c->frame_w = vw;
-                c->frame_h = vh;
-                if (c->memory < 0 || ftruncate(c->memory, static_cast<off_t>(size)) != 0) continue;
-                void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, c->memory, 0);
-                if (p == MAP_FAILED) continue;
-                c->frame = static_cast<u8*>(p);
+                if (!ensure_client_frame(*c, vw, vh, "pocketnt-view")) continue;
                 c->fresh = true;
                 set_view(w, vw, vh);
             } else if (!w->view_w) {
@@ -853,7 +1027,10 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
             c->fresh |= other;
             continue;
         }
-        if (!c->view && (c->fresh || other)) send_frame(*c, kFrameFd, g_w, g_h);
+        if (!c->view && (c->fresh || other)) {
+            if (c->rgba && !ensure_client_frame(*c, g_w, g_h, "pocketnt-rgba")) c->rgba = false;
+            send_frame(*c, c->rgba ? c->memory : kFrameFd, g_w, g_h);
+        }
         if (c->view && c->fresh && c->frame) send_frame(*c, c->memory, c->frame_w, c->frame_h);
         if (c->fresh || (other && !c->view)) display().dirty = Rect{0, 0, g_w, g_h};
         c->fresh = false;
@@ -1007,6 +1184,74 @@ i64 now_us() {
 
 volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the session has ended (linux/desktop)
 
+// Whether all of a window's client area, dr, is to be seen, with nothing over it. With the user lock held.
+bool seen_whole(Window* w, u64 view, const Rect& dr) {
+    Window* top = w->top();
+    if (dr.empty() || !top->visible() || (top->style() & WS_MINIMIZE)) return false;
+    auto over = [&](Window* first, Window* end) {
+        for (Window* o = first; o && o != end; o = o->next())
+            if (o->visible() && !o->destroying && !intersect(o->rect(), dr).empty()) return true;
+        return false;
+    };
+    for (Window* o = desktop()->first_child(); o && o != top; o = o->next())
+        if (o->visible() && !o->destroying && view_of(o) == view && !(o->layered && !(o->layered & 8)) && !intersect(o->rect(), dr).empty()) return false;
+    for (Window* c = w; c != top && c->parent(); c = c->parent())
+        if (over(c->parent()->first_child(), c)) return false;
+    return !over(w->first_child(), nullptr);
+}
+
+// Tells the displays of a frame that they have from the GPU (Display::DirectFlip), and to take it away once what is composed has it too.
+// True: it is to go, and the program has not copied it yet.
+bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
+    if (!ready()) return false;
+    auto& d = display();
+    auto& f = d.direct_flip;
+    const bool shown = std::any_of(all.begin(), all.end(), [](auto& c) { return c->direct_shown; });
+    if (!shown && f.seq.load(std::memory_order_acquire) == last && !d.direct_blocked) return false;
+    std::vector<std::pair<Client*, std::string>> tell;
+    bool waits = false;
+    {
+        UserGuard g;
+        const u32 seq = f.seq;
+        Window* w = f.hwnd ? window(f.hwnd) : nullptr;
+        const bool there = w && w->visible() && !w->destroying && !(w->style() & WS_MINIMIZE) && process_alive(f.pid);
+        Rect r;
+        u64 view = 0;
+        bool whole = false;
+        if (there) {
+            Window* top = w->top();
+            view = top->view_w ? top->hwnd : 0;
+            r = w->view_w ? Rect{0, 0, w->view_w, w->view_h} : w->client();
+            whole = seen_whole(w, view, r) && (view || (r.left >= 0 && r.top >= 0 && r.right <= g_w && r.bottom <= g_h));
+        }
+        d.direct_blocked.store(there && !whole ? f.hwnd : 0, std::memory_order_release);
+        const bool watched = now_ms() - d.direct_watched < 2000;
+        const bool gone = !there || f.ended == seq || ((!whole || watched) && f.copied == seq);
+        // A program that does not answer is not waited for.
+        if (gone || (!whole && now_ms() - f.at > 500 && f.copied != seq && shown)) {
+            for (auto& c : all)
+                if (std::exchange(c->direct_shown, false)) tell.emplace_back(c.get(), "D 0");
+            last = seq;
+        } else if (!whole) {
+            waits = shown;
+        } else if (seq != last || shown) {
+            const std::string line = numbers('D', {static_cast<i32>(f.swap_id), static_cast<i32>(f.slot), r.left, r.top, r.width(), r.height(),
+                                               w->parent() == desktop() ? beside_maximized(w, 0).width() : 0, w->parent() == desktop() ? beside_maximized(w, 1).width() : 0});
+            const bool moved = std::memcmp(&r, &f.rect, sizeof r) != 0;
+            if (seq != last || moved)
+                for (auto& c : all) {
+                    if (!c->known || c->ahb_fd < 0 || c->hidden || c->view != view) continue;
+                    c->direct_shown = true;
+                    tell.emplace_back(c.get(), line);
+                }
+            f.rect = r;
+            last = seq;
+        }
+    }
+    for (auto& [c, line] : tell) say(*c, line);
+    return waits;
+}
+
 [[noreturn]] void compose_loop(bool write_file) {
     const char* path = write_file ? std::getenv("POCKETNT_SCREEN") : nullptr;
     auto* h = reinterpret_cast<FrameHeader*>(g_frame);
@@ -1020,6 +1265,8 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
     Rect unseen;
     int shaking[4] = {};  // what it was told of the motors of game controllers
     int awake = -1;  // what the desktop's display was told of the screen
+    u32 last_direct_seq = 0;
+    bool direct_waits = false;
     SoundProcess sounds;
     CameraProcess cameras;
     ShmEvent* ev;
@@ -1068,10 +1315,14 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
                     held = desktop_held = true;
                 }
                 if (c->frame && !part.empty()) {
-                    g_to = {reinterpret_cast<u32*>(c->frame + kFrameHeader), c->frame_w, c->frame_h, c->view};
+                    u32* bgra = c->rgba && !c->compose_buf.empty() ? c->compose_buf.data()
+                                                                   : reinterpret_cast<u32*>(c->frame + kFrameHeader);
+                    g_to = {bgra, c->frame_w, c->frame_h, c->view};
                     c->drawn.before(g_to.pixels, g_to.w, g_to.h, c->view, part);
                     compose(part);
                     if (c->drawn.after(g_to.pixels, g_to.w)) ev->notify_all();
+                    if (c->rgba && !c->compose_buf.empty())
+                        swap_rb_rect(reinterpret_cast<u32*>(c->frame + kFrameHeader), bgra, c->frame_w, part);
                     own[c.get()].push_back(changed(*c, part));
                 }
                 look_at(*c, own[c.get()]);
@@ -1112,8 +1363,16 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
                 if (drawn && drawn->after(g_to.pixels, g_w)) ev->notify_all();  // to be told of
             }
         }
-        for (auto& c : all)
+        for (auto& c : all) {
+            std::vector<std::string> dmsgs;
+            {
+                std::lock_guard lk(g_clients_mu);
+                dmsgs.swap(c->direct_msgs);
+            }
+            for (auto& dm : dmsgs) say(*c, dm);
             for (auto& l : own[c.get()]) say(*c, l);
+        }
+        if (show_direct(all, last_direct_seq)) direct_waits = true;
         if (!dirty.empty()) {
             h->width = static_cast<u32>(g_w);
             h->height = static_cast<u32>(g_h);
@@ -1121,7 +1380,12 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
             h->frames.fetch_add(1, std::memory_order_release);
             // Not to one that does not know the frame's size yet.
             for (auto& c : all)
-                if (c->known && !c->view && !c->fresh) say(*c, changed(*c, dirty));
+                if (c->known && !c->view && !c->fresh) {
+                    if (c->rgba && c->frame && c->frame_w == g_w && c->frame_h == g_h)
+                        swap_rb_rect(reinterpret_cast<u32*>(c->frame + kFrameHeader),
+                                     reinterpret_cast<const u32*>(g_frame + kFrameHeader), g_w, dirty);
+                    say(*c, changed(*c, dirty));
+                }
             unwritten = true;
         }
         if (const int needed = (power_required(now_ms()) & kDisplayRequired) != 0; desk && needed != awake) {
@@ -1262,7 +1526,7 @@ volatile sig_atomic_t g_told_to_end;  // SIGTERM came: the display of the sessio
         if (!dirty.empty()) ::usleep(static_cast<useconds_t>(std::clamp<i64>(8000 - (now_us() - began), 1000, 8000)));
         else if (held) ::usleep(1000);  // not at once again for each thing that a program draws
         const u64 most = display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
-        ev->wait(seen, blank ? std::min(blank, most) : most);
+        ev->wait(seen, std::exchange(direct_waits, false) ? 4 : blank ? std::min(blank, most) : most);
     }
 }
 
@@ -1328,6 +1592,19 @@ void take_line(const std::string& line, Client* from = nullptr) {
             if (!from->known) from->known = from->fresh = true;
         }
         display().ev.notify_all();
+        return;
+    }
+    if (from && line[0] == 'F') {
+        int fmt = 0;
+        if (std::sscanf(line.c_str(), "F %d", &fmt) == 1) {
+            std::lock_guard lk(g_clients_mu);
+            const bool want = fmt != 0;
+            if (from->rgba != want) {
+                from->rgba = want;
+                if (from->known) from->fresh = true;
+            }
+        }
+        if (from->known) display().ev.notify_all();
         return;
     }
     if (from && line[0] == 'g') {
@@ -1421,7 +1698,8 @@ void follow_input_file(std::string p) {
 }
 
 bool send_frame(Client& c, int memory, i32 w, i32 h) {
-    std::string s = numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}) + "\n";
+    std::string s = c.rgba ? numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader), 1}) + "\n"
+                           : numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}) + "\n";
     iovec io{s.data(), s.size()};
     char ctl[CMSG_SPACE(sizeof(int))] = {};
     msghdr m{};
@@ -1622,12 +1900,32 @@ void host_main(int liveness, int liveness_write, int w, int h, const std::string
         if (s < 0 || ::bind(s, reinterpret_cast<sockaddr*>(&a), len) != 0 || ::listen(s, 4) != 0)
             fatal("session socket %s: %s", socket.c_str(), strerror(errno));
         std::thread(accept_all, s).detach();
+        if (session_has(SLOT_DISPLAY)) {
+            std::snprintf(display().session_socket, sizeof display().session_socket, "%s", socket.c_str());
+            auto make_seq_listener = [&](const std::string& suffix) {
+                std::string full = socket + suffix;
+                int ls = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+                if (ls < 0) return -1;
+                sockaddr_un la{};
+                la.sun_family = AF_UNIX;
+                std::strncpy(la.sun_path + 1, full.c_str(), sizeof la.sun_path - 2);
+                const socklen_t llen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + std::min(full.size(), sizeof la.sun_path - 2));
+                if (::bind(ls, reinterpret_cast<sockaddr*>(&la), llen) != 0 || ::listen(ls, 8) != 0) {
+                    ::close(ls);
+                    return -1;
+                }
+                return ls;
+            };
+            if (int ls = make_seq_listener(".ahb"); ls >= 0) std::thread(accept_direct_android, ls).detach();
+            if (int ls = make_seq_listener(".in"); ls >= 0) std::thread(accept_direct_guest, ls).detach();
+        }
         static ShmEvent* ev;
         ev = &display().ev;
         signal(SIGTERM, [](int) { g_told_to_end = true, ev->notify_all(); });
         compose_loop(false);
     }
     if (const char* in = std::getenv("POCKETNT_INPUT")) std::thread(follow_input_file, std::string(in)).detach();
+    std::thread(watch_memory).detach();
     std::thread([liveness, launcher = getppid()] {
         char b;
         while (::read(liveness, &b, 1) < 0 && errno == EINTR) {}

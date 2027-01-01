@@ -4,6 +4,8 @@
 #include <d3dcompiler.h>
 #include <string.h>
 
+#include <atomic>
+
 namespace gl {
 namespace {
 
@@ -22,7 +24,7 @@ Program* program(Context& c, GLuint n) {
 
 GLuint APIENTRY CreateShader(GLenum type) {
     NEED(c) 0;
-    if (type != GL_VERTEX_SHADER && type != GL_FRAGMENT_SHADER && type != GL_GEOMETRY_SHADER) return say("[pntgl] shaders of kind %04x are not there yet", type), c->fail(GL_INVALID_ENUM), 0;
+    if (type != GL_VERTEX_SHADER && type != GL_FRAGMENT_SHADER && type != GL_GEOMETRY_SHADER && type != GL_COMPUTE_SHADER) return say("[pntgl] shaders of kind %04x are not there yet", type), c->fail(GL_INVALID_ENUM), 0;
     auto s = std::make_shared<ShaderObject>();
     s->type = type;
     return c->share->shaders[c->share->next] = s, c->share->next++;
@@ -50,37 +52,37 @@ void APIENTRY ShaderSource(GLuint n, GLsizei count, const GLchar* const* text, c
     for (GLsizei i = 0; i < count; ++i) s->source += length && length[i] >= 0 ? std::string(text[i], length[i]) : std::string(text[i]);
 }
 
-// Direct3D's preprocessor does this work. It knows neither #version nor #extension.
 bool preprocess(ShaderObject& s, int* version, std::string* to) {
     *version = 110;
-    std::string text = s.source, names;
     bool core = false, es = false;
-    for (size_t at = 0; at < text.size();) {
-        size_t end = text.find('\n', at);
-        if (end == std::string::npos) end = text.size();
-        size_t i = text.find_first_not_of(" \t", at);
-        if (i < end && text[i] == '#') {
-            const size_t w = text.find_first_not_of(" \t", i + 1);
-            if (text.compare(w, 7, "version") == 0) {
-                *version = atoi(text.c_str() + w + 7);
-                const std::string line = text.substr(at, end - at);
-                es = line.find("es") != std::string::npos && *version >= 300;
-                core = *version >= 150 && line.find("compatibility") == std::string::npos;
-                text.replace(at, end - at, end - at, ' ');
-            } else if (text.compare(w, 9, "extension") == 0) text.replace(at, end - at, end - at, ' ');
-        }
-        at = end + 1;
+    // The version comes before everything else but comments.
+    for (size_t at = 0; (at = s.source.find('#', at)) != std::string::npos; ++at) {
+        const size_t w = s.source.find_first_not_of(" \t", at + 1);
+        if (w == std::string::npos || s.source.compare(w, 7, "version")) continue;
+        *version = atoi(s.source.c_str() + w + 7);
+        const std::string line = s.source.substr(at, s.source.find('\n', at) - at);
+        es = line.find("es") != std::string::npos && *version >= 300;
+        core = *version >= 150 && line.find("compatibility") == std::string::npos;
+        break;
     }
-    const std::string number = std::to_string(*version);
-    D3D_SHADER_MACRO macros[] = {{"__VERSION__", number.c_str()}, {core ? "GL_core_profile" : "GL_compatibility_profile", "1"}, {es ? "GL_ES" : "GL_ARB_uniform_buffer_object", "1"}, {}};
-    Com<ID3DBlob> out, errors;
-    if (FAILED(D3DPreprocess(text.data(), text.size(), nullptr, macros, nullptr, out.put(), errors.put()))) {
-        s.log = errors ? static_cast<const char*>(errors->GetBufferPointer()) : "ERROR: the preprocessor has failed\n";
-        return false;
-    }
-    to->assign(static_cast<const char*>(out->GetBufferPointer()), out->GetBufferSize());
-    while (!to->empty() && !to->back()) to->pop_back();
-    return true;
+    std::vector<std::pair<std::string, std::string>> macros = {{"__VERSION__", std::to_string(*version)}, {"__FILE__", "0"}, {core ? "GL_core_profile" : "GL_compatibility_profile", "1"}};
+    if (es) macros.push_back({"GL_ES", "1"});
+    // What a shader may ask for by the extension's name.
+    for (const char* n : {"GL_ARB_uniform_buffer_object", "GL_ARB_shader_storage_buffer_object", "GL_ARB_compute_shader", "GL_ARB_shader_image_load_store", "GL_ARB_shading_language_420pack", "GL_ARB_shading_language_packing", "GL_ARB_gpu_shader5",
+                          "GL_ARB_texture_gather", "GL_ARB_shader_draw_parameters", "GL_ARB_explicit_uniform_location", "GL_ARB_explicit_attrib_location", "GL_ARB_shader_bit_encoding", "GL_ARB_texture_query_levels", "GL_ARB_texture_query_lod",
+                          "GL_ARB_texture_cube_map_array"})
+        macros.push_back({n, "1"});
+    return glsl::preprocess(s.source, macros, to, &s.log);
+}
+// For who works on this: what was not understood goes into files of the directory that POCKETNT_GL_FAILED names.
+void keep(const std::string& text, const char* where = "POCKETNT_GL_FAILED") {
+    char name[MAX_PATH + 24], dir[MAX_PATH];
+    static std::atomic<int> number{0};
+    if (const DWORD n = GetEnvironmentVariableA(where, dir, sizeof dir); !n || n >= sizeof dir) return;
+    wsprintfA(name, "%s\\%lu-%d.txt", dir, GetCurrentProcessId(), ++number);
+    const HANDLE f = CreateFileA(name, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD done;
+    if (f != INVALID_HANDLE_VALUE) WriteFile(f, text.data(), DWORD(text.size()), &done, nullptr), CloseHandle(f);
 }
 void APIENTRY CompileShader(GLuint n) {
     NEED(c);
@@ -90,10 +92,10 @@ void APIENTRY CompileShader(GLuint n) {
     std::string text;
     s->log.clear(), s->compiled = false;
     if (!preprocess(*s, &version, &text)) return;
-    s->parts = glsl::translate(s->type == GL_VERTEX_SHADER ? glsl::Stage::Vertex : s->type == GL_GEOMETRY_SHADER ? glsl::Stage::Geometry : glsl::Stage::Fragment, version, text);
+    s->parts = glsl::translate(s->type == GL_VERTEX_SHADER ? glsl::Stage::Vertex : s->type == GL_GEOMETRY_SHADER ? glsl::Stage::Geometry : s->type == GL_COMPUTE_SHADER ? glsl::Stage::Compute : glsl::Stage::Fragment, version, text);
     s->version = version, s->text = std::move(text);
     s->log = s->parts.error, s->compiled = s->log.empty();
-    if (!s->compiled) say("[pntgl] a shader: %s", s->log.c_str());
+    if (!s->compiled) say("[pntgl] a shader: %s", s->log.c_str()), keep(s->log + "\n" + s->text);
 }
 void text_of(const std::string& s, GLsizei room, GLsizei* length, GLchar* to) {
     const GLsizei n = room > 0 ? std::min<GLsizei>(room - 1, GLsizei(s.size())) : 0;
@@ -146,6 +148,22 @@ void APIENTRY TransformFeedbackVaryings(GLuint n, GLsizei count, const GLchar* c
 }
 
 void ready(Program* p);
+bool link_compute(Program& p, const glsl::Shader& s) {
+    Device& d = *Device::get();
+    p.l = glsl::link_compute(s);
+    if (!p.l.error.empty()) return p.log = p.l.error, false;
+    Lock l(d);
+    for (auto& s : p.shaders) s = {};
+    p.compute.reset(), p.code.reset(), p.layouts.clear(), p.log.clear(), p.constants.reset(), p.block_buffers.clear();
+    p.compute_turned.reset();
+    if (!compute_of(d, p, false)) return false;
+    if (p.l.uniform_bytes) {
+        const D3D11_BUFFER_DESC b{UINT(p.l.uniform_bytes), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        if (FAILED(d.device->CreateBuffer(&b, nullptr, p.constants.put()))) return p.log = "ERROR: too many uniforms\n", false;
+    }
+    ready(&p);
+    return true;
+}
 bool link(Program& p, const glsl::Shader* v, const glsl::Shader* g, const glsl::Shader* f) {
     static const glsl::Shader nothing = glsl::translate(glsl::Stage::Fragment, 110, "void main() { gl_FragColor = vec4(0.0); }");
     if (!v) return p.log = "ERROR: there is no vertex shader\n", false;
@@ -156,7 +174,8 @@ bool link(Program& p, const glsl::Shader* v, const glsl::Shader* g, const glsl::
     Lock l(d);
     for (auto& s : p.shaders) s = {};
     for (auto& w : p.wide) w.reset();
-    p.code.reset(), p.layouts.clear(), p.log.clear();
+    p.code.reset(), p.layouts.clear(), p.log.clear(), p.compute.reset();
+    p.asks_draw = p.l.vertex.find("indirect.Load") != std::string::npos;
     if (!shaders_of(d, p, false)) return say("[pntgl] a program: %s", p.log.c_str()), false;
     p.constants.reset(), p.block_buffers.clear();
     if (p.l.uniform_bytes) {
@@ -190,11 +209,11 @@ void APIENTRY LinkProgram(GLuint n) {
     NEED(c);
     Program* p = program(*c, n);
     if (!p) return;
-    const GLenum kinds[] = {GL_VERTEX_SHADER, GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER};
-    const glsl::Shader* parts[3] = {};
-    glsl::Shader joined[3];
+    const GLenum kinds[] = {GL_VERTEX_SHADER, GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER, GL_COMPUTE_SHADER};
+    const glsl::Shader* parts[4] = {};
+    glsl::Shader joined[4];
     p->linked = false, p->log.clear();
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
         std::vector<const ShaderObject*> all;
         for (GLuint a : p->attached) if (const ShaderObject* s = c->share->shaders[a].get(); s && s->type == kinds[k]) all.push_back(s);
         if (all.empty()) continue;
@@ -207,8 +226,8 @@ void APIENTRY LinkProgram(GLuint n) {
         joined[k] = glsl::translate(glsl::Stage(k), version, text), parts[k] = &joined[k];
         if (!joined[k].error.empty()) p->log = joined[k].error;
     }
-    if (p->log.empty()) p->linked = link(*p, parts[0], parts[1], parts[2]);
-    if (!p->linked) say("[pntgl] a program is not linked: %s", p->log.c_str());
+    if (p->log.empty()) p->linked = parts[3] ? link_compute(*p, *parts[3]) : link(*p, parts[0], parts[1], parts[2]);
+    if (!p->linked) say("[pntgl] a program is not linked: %s", p->log.c_str()), keep(p->log + "\n" + p->l.vertex + "\n//----\n" + p->l.geometry + "\n//----\n" + p->l.fragment + p->l.compute);
 }
 
 void ready(Program* p) {
@@ -216,13 +235,37 @@ void ready(Program* p) {
     p->units.assign(16, 0);
     p->block_binding.assign(p->l.blocks.size(), 0);
     p->block_buffers.clear(), p->block_buffers.resize(p->l.blocks.size());
-    for (size_t i = 0; i < p->l.blocks.size(); ++i) if (p->l.blocks[i].name.size()) p->block_binding[i] = 0;
-    p->locations.clear(), p->leaf_at.clear(), p->sampler_at.clear();
+    for (size_t i = 0; i < p->l.blocks.size(); ++i) p->block_binding[i] = std::clamp(p->l.blocks[i].said, 0, 35);
+    p->buffer_binding.clear(), p->image_units.clear();
+    for (auto& b : p->l.buffers) p->buffer_binding.push_back(std::clamp(b.said, 0, 35));
+    p->locations.clear(), p->leaf_at.clear(), p->sampler_at.clear(), p->image_at.clear();
+    // Those with a place of their own first; the others find room between them.
+    std::vector<bool> taken;
+    auto count_of = [](const glsl::Type& t) { return t.dims.empty() ? 1 : t.dims[0]; };
+    auto take = [&](int at, int n) {
+        if (taken.size() < size_t(at + n)) taken.resize(at + n), p->locations.resize(at + n);
+        std::fill_n(taken.begin() + at, n, true);
+        return at;
+    };
+    auto shown = [](const glsl::Leaf& f) { return f.block < 0 && f.name.compare(0, 3, "gl_") != 0; };
+    auto own = [](int said) { return said >= 0 && said < 4096; };
+    for (auto& f : p->l.leaves) if (shown(f) && own(f.said)) take(f.said, f.count);
+    for (auto* all : {&p->l.samplers, &p->l.images}) for (auto& s : *all) if (own(s.said)) take(s.said, count_of(s.type));
+    size_t looked = 0;
+    auto place = [&](int said, int n) {
+        if (own(said)) return said;
+        while (looked < taken.size() && taken[looked]) ++looked;
+        for (size_t at = looked;; ++at) {
+            int k = 0;
+            while (k < n && (at + k >= taken.size() || !taken[at + k])) ++k;
+            if (k == n) return take(int(at), n);
+        }
+    };
     for (size_t i = 0; i < p->l.leaves.size(); ++i) {
         const glsl::Leaf& f = p->l.leaves[i];
-        p->leaf_at.push_back(f.block >= 0 || f.name.compare(0, 3, "gl_") == 0 ? -1 : int(p->locations.size()));
+        p->leaf_at.push_back(shown(f) ? place(f.said, f.count) : -1);
         if (p->leaf_at.back() < 0) continue;
-        for (int e = 0; e < f.count; ++e) p->locations.push_back({int(i), -1, e});
+        for (int e = 0; e < f.count; ++e) p->locations[p->leaf_at.back() + e] = {int(i), -1, e};
         for (const glsl::Place& u : p->l.uniforms)
             if (u.name == f.name && u.value.size() >= size_t(f.type.size())) put(*p, f, 0, int(u.value.size()) / f.type.size(), u.value.data(), false);
             else if (u.name == f.name && u.value.size() == 1) {  // vec3(1), mat4(1)
@@ -233,8 +276,16 @@ void ready(Program* p) {
     }
     for (size_t i = 0; i < p->l.samplers.size(); ++i) {
         const auto& t = p->l.samplers[i].type;
-        p->sampler_at.push_back(int(p->locations.size()));
-        for (int e = 0; e < (t.dims.empty() ? 1 : t.dims[0]); ++e) p->locations.push_back({-1, int(i), e});
+        p->sampler_at.push_back(place(p->l.samplers[i].said, count_of(t)));
+        for (int e = 0; e < count_of(t); ++e) {
+            p->locations[p->sampler_at.back() + e] = {-1, int(i), e};
+            if (p->l.samplers[i].binding >= 0 && p->l.samplers[i].location + e < 16) p->units[p->l.samplers[i].location + e] = p->l.samplers[i].binding + e;
+        }
+    }
+    for (size_t i = 0; i < p->l.images.size(); ++i) {
+        const glsl::Variable& v = p->l.images[i];
+        p->image_at.push_back(place(v.said, count_of(v.type)));
+        for (int e = 0; e < count_of(v.type); ++e) p->locations[p->image_at.back() + e] = {-1, -1, e, int(p->image_units.size())}, p->image_units.push_back(std::max(v.binding, 0) + e);
     }
     static const char* const names[] = {"gl_ModelViewMatrix", "gl_ProjectionMatrix", "gl_ModelViewProjectionMatrix", "gl_ModelViewMatrixInverse", "gl_ProjectionMatrixInverse", "gl_ModelViewProjectionMatrixInverse",
         "gl_ModelViewMatrixTranspose", "gl_ProjectionMatrixTranspose", "gl_ModelViewProjectionMatrixTranspose", "gl_ModelViewMatrixInverseTranspose", "gl_NormalMatrix", "gl_TextureMatrix",
@@ -280,6 +331,7 @@ std::vector<Active> active(const Program& p) {
     std::vector<Active> all;
     for (auto& f : p.l.leaves) all.push_back({f.name + (f.array ? "[0]" : ""), type_of(f.type), f.count, &f});
     for (auto& s : p.l.samplers) all.push_back({s.name + (s.type.dims.empty() ? "" : "[0]"), type_of(s.type), s.type.dims.empty() ? 1 : s.type.dims[0], nullptr});
+    for (auto& s : p.l.images) all.push_back({s.name + (s.type.dims.empty() ? "" : "[0]"), GL_IMAGE_2D, s.type.dims.empty() ? 1 : s.type.dims[0], nullptr});
     return all;
 }
 void APIENTRY GetProgramiv(GLuint n, GLenum what, GLint* to) {
@@ -308,6 +360,9 @@ void APIENTRY GetProgramiv(GLuint n, GLenum what, GLint* to) {
               k == "triangles_adjacency" ? GL_TRIANGLES_ADJACENCY : k == "line_strip" ? GL_LINE_STRIP : GL_TRIANGLE_STRIP;
         break;
     }
+    case GL_COMPUTE_WORK_GROUP_SIZE: if (!p->compute) return c->fail(GL_INVALID_OPERATION); std::copy(p->l.group, p->l.group + 3, to); break;
+    case GL_PROGRAM_SEPARABLE: case GL_PROGRAM_BINARY_LENGTH: case GL_PROGRAM_BINARY_RETRIEVABLE_HINT: *to = 0; break;
+    case GL_ACTIVE_ATOMIC_COUNTER_BUFFERS: *to = GLint(std::count_if(p->l.buffers.begin(), p->l.buffers.end(), [](auto& b) { return b.counters; })); break;
     case GL_ACTIVE_UNIFORM_BLOCKS: *to = GLint(p->l.blocks.size()); break;
     case GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH: for (auto& b : p->l.blocks) longest = std::max(longest, b.name.size() + 1); *to = GLint(longest); break;
     default: c->fail(GL_INVALID_ENUM);
@@ -356,6 +411,10 @@ GLint APIENTRY GetUniformLocation(GLuint n, const GLchar* name) {
             const auto& t = p->l.samplers[i].type;
             if (p->l.samplers[i].name == s && element < (t.dims.empty() ? 1 : t.dims[0])) return p->sampler_at[i] + element;
         }
+        for (size_t i = 0; i < p->l.images.size(); ++i) {
+            const auto& t = p->l.images[i].type;
+            if (p->l.images[i].name == s && element < (t.dims.empty() ? 1 : t.dims[0])) return p->image_at[i] + element;
+        }
         return -1;
     };
     if (const int at = look(s); at >= 0) return at;
@@ -376,6 +435,11 @@ void set(Program* p, GLint at, GLsizei count, int size, const T* v, bool matrix 
         for (int i = 0; i < count && first + i < 16; ++i) p->units[first + i] = int(v[i]);
         return;
     }
+    if (l.image >= 0) {
+        for (size_t i = 0; i < size_t(count) && l.image + i < p->image_units.size(); ++i) p->image_units[l.image + i] = int(v[i]);
+        return;
+    }
+    if (l.leaf < 0) return c->fail(GL_INVALID_OPERATION);
     const glsl::Leaf& f = p->l.leaves[l.leaf];
     if (f.type.size() != size || (f.type.cols > 1) != matrix) return c->fail(GL_INVALID_OPERATION);
     put(*p, f, l.element, count, v, turned);
@@ -396,6 +460,22 @@ UNIFORMS(GLint, i)
 UNIFORMS(GLuint, ui)
 #define MATRIX(name, size) void APIENTRY UniformMatrix##name##fv(GLint l, GLsizei n, GLboolean t, const GLfloat* v) { set(used(), l, n, size, v, true, t); }
 MATRIX(2, 4) MATRIX(3, 9) MATRIX(4, 16) MATRIX(2x3, 6) MATRIX(3x2, 6) MATRIX(2x4, 8) MATRIX(4x2, 8) MATRIX(3x4, 12) MATRIX(4x3, 12)
+// The same for a program that is named.
+Program* named(GLuint n) { Context* c = current(); return c ? program(*c, n) : nullptr; }
+#define PROGRAM_UNIFORMS(T, s)                                                                                                        \
+    void APIENTRY ProgramUniform1##s(GLuint n, GLint l, T a) { set(named(n), l, 1, 1, &a); }                                      \
+    void APIENTRY ProgramUniform2##s(GLuint n, GLint l, T a, T b) { const T v[] = {a, b}; set(named(n), l, 1, 2, v); }            \
+    void APIENTRY ProgramUniform3##s(GLuint n, GLint l, T a, T b, T c) { const T v[] = {a, b, c}; set(named(n), l, 1, 3, v); }    \
+    void APIENTRY ProgramUniform4##s(GLuint n, GLint l, T a, T b, T c, T d) { const T v[] = {a, b, c, d}; set(named(n), l, 1, 4, v); } \
+    void APIENTRY ProgramUniform1##s##v(GLuint p, GLint l, GLsizei n, const T* v) { set(named(p), l, n, 1, v); }                  \
+    void APIENTRY ProgramUniform2##s##v(GLuint p, GLint l, GLsizei n, const T* v) { set(named(p), l, n, 2, v); }                  \
+    void APIENTRY ProgramUniform3##s##v(GLuint p, GLint l, GLsizei n, const T* v) { set(named(p), l, n, 3, v); }                  \
+    void APIENTRY ProgramUniform4##s##v(GLuint p, GLint l, GLsizei n, const T* v) { set(named(p), l, n, 4, v); }
+PROGRAM_UNIFORMS(GLfloat, f)
+PROGRAM_UNIFORMS(GLint, i)
+PROGRAM_UNIFORMS(GLuint, ui)
+#define PROGRAM_MATRIX(name, size) void APIENTRY ProgramUniformMatrix##name##fv(GLuint p, GLint l, GLsizei n, GLboolean t, const GLfloat* v) { set(named(p), l, n, size, v, true, t); }
+PROGRAM_MATRIX(2, 4) PROGRAM_MATRIX(3, 9) PROGRAM_MATRIX(4, 16) PROGRAM_MATRIX(2x3, 6) PROGRAM_MATRIX(3x2, 6) PROGRAM_MATRIX(2x4, 8) PROGRAM_MATRIX(4x2, 8) PROGRAM_MATRIX(3x4, 12) PROGRAM_MATRIX(4x3, 12)
 
 template <typename T>
 void get(GLuint n, GLint at, T* to) {
@@ -405,6 +485,8 @@ void get(GLuint n, GLint at, T* to) {
     if (at < 0 || size_t(at) >= p->locations.size()) return c->fail(GL_INVALID_OPERATION);
     const auto& l = p->locations[at];
     if (l.sampler >= 0) return void(*to = T(p->units[p->l.samplers[l.sampler].location + l.element]));
+    if (l.image >= 0) return void(*to = T(p->image_units[l.image]));
+    if (l.leaf < 0) return c->fail(GL_INVALID_OPERATION);
     const glsl::Leaf& f = p->l.leaves[l.leaf];
     for (int col = 0; col < f.type.cols; ++col)
         for (int row = 0; row < f.type.rows; ++row) {
@@ -450,6 +532,8 @@ void APIENTRY GetActiveUniformBlockiv(GLuint n, GLuint i, GLenum what, GLint* to
     case GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS: *to = GLint(inside.size()); break;
     case GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES: std::copy(inside.begin(), inside.end(), to); break;
     case GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER: case GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER: *to = 1; break;
+    case GL_UNIFORM_BLOCK_REFERENCED_BY_GEOMETRY_SHADER: *to = !p->l.geometry.empty(); break;
+    case GL_UNIFORM_BLOCK_REFERENCED_BY_COMPUTE_SHADER: *to = bool(p->compute); break;
     default: c->fail(GL_INVALID_ENUM);
     }
 }
@@ -484,6 +568,153 @@ void APIENTRY GetActiveUniformsiv(GLuint n, GLsizei count, const GLuint* which, 
         default: return c->fail(GL_INVALID_ENUM);
         }
     }
+}
+
+// OpenGL 4.3's one way to ask for all that a program has.
+struct Resource { std::string name; int binding = -1, location = -1, count = 1, size = 0, offset = -1, block = -1, stride = 0, index = -1, matrix = 0; GLenum type = 0; bool row_major = false; std::vector<int> inside; };
+std::vector<Resource> resources(const Program& p, GLenum what) {
+    std::vector<Resource> all;
+    if (!p.linked) return all;
+    auto count = [](const glsl::Type& t) { return t.dims.empty() ? 1 : t.dims[0]; };
+    auto plain = [](glsl::Type t) { t.dims.clear(); return type_of(t); };
+    if (what == GL_UNIFORM) {
+        const auto a = active(p);
+        for (size_t i = 0; i < a.size(); ++i) {
+            Resource r;
+            r.name = a[i].name, r.type = a[i].type, r.count = a[i].count;
+            const size_t n = p.l.leaves.size(), m = p.l.samplers.size();
+            r.location = i < n ? p.leaf_at[i] : i < n + m ? p.sampler_at[i - n] : p.image_at[i - n - m];
+            if (a[i].leaf && a[i].leaf->block >= 0) r.block = a[i].leaf->block, r.offset = a[i].leaf->offset, r.stride = a[i].leaf->array ? a[i].leaf->stride : 0, r.matrix = a[i].leaf->type.cols > 1 ? 16 : 0, r.row_major = a[i].leaf->row_major;
+            all.push_back(r);
+        }
+    } else if (what == GL_UNIFORM_BLOCK) {
+        for (size_t i = 0; i < p.l.blocks.size(); ++i) {
+            Resource r;
+            r.name = p.l.blocks[i].name, r.binding = p.block_binding[i], r.size = p.l.blocks[i].size;
+            for (size_t k = 0; k < p.l.leaves.size(); ++k) if (p.l.leaves[k].block == int(i)) r.inside.push_back(int(k));
+            all.push_back(r);
+        }
+    } else if (what == GL_SHADER_STORAGE_BLOCK || what == GL_ATOMIC_COUNTER_BUFFER || what == GL_BUFFER_VARIABLE) {
+        int variables = 0, blocks = 0;
+        for (size_t i = 0; i < p.l.buffers.size(); ++i) {
+            const glsl::Block& b = p.l.buffers[i];
+            if (b.counters != (what == GL_ATOMIC_COUNTER_BUFFER)) continue;
+            Resource r;
+            r.name = b.counters ? "" : b.name, r.binding = p.buffer_binding[i], r.size = b.size;
+            for (const glsl::Member& m : b.members) {
+                r.inside.push_back(variables++);
+                if (what != GL_BUFFER_VARIABLE) continue;
+                Resource v;
+                v.name = (b.instance.empty() ? "" : b.name + ".") + m.name + (m.type.dims.empty() ? "" : "[0]"), v.type = m.type.base == Base::Struct ? 0 : plain(m.type), v.count = count(m.type), v.offset = m.offset, v.block = blocks, v.row_major = m.row_major;
+                all.push_back(v);
+            }
+            ++blocks;
+            if (what != GL_BUFFER_VARIABLE) all.push_back(r);
+        }
+    } else if (what == GL_PROGRAM_INPUT || what == GL_PROGRAM_OUTPUT) {
+        for (auto& v : what == GL_PROGRAM_INPUT ? p.l.attributes : p.l.outputs) {
+            Resource r;
+            r.name = v.name + (v.type.dims.empty() ? "" : "[0]"), r.type = plain(v.type), r.count = count(v.type), r.location = v.location, r.index = what == GL_PROGRAM_OUTPUT ? v.index : -1;
+            all.push_back(r);
+        }
+    } else if (what == GL_TRANSFORM_FEEDBACK_VARYING) {
+        for (auto& v : p.l.captured) {
+            Resource r;
+            r.name = v.name, r.type = plain(v.type), r.count = count(v.type);
+            all.push_back(r);
+        }
+    }
+    return all;
+}
+void APIENTRY GetProgramInterfaceiv(GLuint n, GLenum which, GLenum what, GLint* to) {
+    NEED(c);
+    Program* p = program(*c, n);
+    if (!p) return;
+    const auto all = resources(*p, which);
+    size_t most = 0;
+    if (what == GL_ACTIVE_RESOURCES) most = all.size();
+    else if (what == GL_MAX_NAME_LENGTH) for (auto& r : all) most = std::max(most, r.name.size() + 1);
+    else if (what == GL_MAX_NUM_ACTIVE_VARIABLES) for (auto& r : all) most = std::max(most, r.inside.size());
+    else return c->fail(GL_INVALID_ENUM);
+    *to = GLint(most);
+}
+GLuint APIENTRY GetProgramResourceIndex(GLuint n, GLenum which, const GLchar* name) {
+    NEED(c) GL_INVALID_INDEX;
+    Program* p = program(*c, n);
+    if (!p) return GL_INVALID_INDEX;
+    const auto all = resources(*p, which);
+    for (size_t i = 0; i < all.size(); ++i) if (all[i].name == name || all[i].name == std::string(name) + "[0]") return GLuint(i);
+    return GL_INVALID_INDEX;
+}
+void APIENTRY GetProgramResourceName(GLuint n, GLenum which, GLuint i, GLsizei room, GLsizei* length, GLchar* to) {
+    NEED(c);
+    Program* p = program(*c, n);
+    if (!p) return;
+    const auto all = resources(*p, which);
+    if (i >= all.size()) return c->fail(GL_INVALID_VALUE);
+    text_of(all[i].name, room, length, to);
+}
+void APIENTRY GetProgramResourceiv(GLuint n, GLenum which, GLuint i, GLsizei count, const GLenum* what, GLsizei room, GLsizei* length, GLint* to) {
+    NEED(c);
+    Program* p = program(*c, n);
+    if (!p) return;
+    const auto all = resources(*p, which);
+    if (i >= all.size()) return c->fail(GL_INVALID_VALUE);
+    const Resource& r = all[i];
+    std::vector<GLint> v;
+    for (GLsizei k = 0; k < count; ++k) switch (what[k]) {
+        case GL_NAME_LENGTH: v.push_back(GLint(r.name.size()) + 1); break;
+        case GL_TYPE: v.push_back(GLint(r.type)); break;
+        case GL_ARRAY_SIZE: v.push_back(r.count); break;
+        case GL_OFFSET: v.push_back(r.offset); break;
+        case GL_BLOCK_INDEX: v.push_back(r.block); break;
+        case GL_ARRAY_STRIDE: case GL_TOP_LEVEL_ARRAY_STRIDE: v.push_back(r.stride); break;
+        case GL_TOP_LEVEL_ARRAY_SIZE: v.push_back(1); break;
+        case GL_MATRIX_STRIDE: v.push_back(r.matrix); break;
+        case GL_IS_ROW_MAJOR: v.push_back(r.row_major); break;
+        case GL_ATOMIC_COUNTER_BUFFER_INDEX: v.push_back(-1); break;
+        case GL_BUFFER_BINDING: v.push_back(r.binding); break;
+        case GL_BUFFER_DATA_SIZE: v.push_back(r.size); break;
+        case GL_NUM_ACTIVE_VARIABLES: v.push_back(GLint(r.inside.size())); break;
+        case GL_ACTIVE_VARIABLES: v.insert(v.end(), r.inside.begin(), r.inside.end()); break;
+        case GL_REFERENCED_BY_VERTEX_SHADER: case GL_REFERENCED_BY_FRAGMENT_SHADER: v.push_back(!p->compute); break;
+        case GL_REFERENCED_BY_GEOMETRY_SHADER: v.push_back(!p->l.geometry.empty()); break;
+        case GL_REFERENCED_BY_COMPUTE_SHADER: v.push_back(bool(p->compute)); break;
+        case GL_REFERENCED_BY_TESS_CONTROL_SHADER: case GL_REFERENCED_BY_TESS_EVALUATION_SHADER: case GL_IS_PER_PATCH: v.push_back(0); break;
+        case GL_LOCATION: v.push_back(r.location); break;
+        case GL_LOCATION_INDEX: v.push_back(r.index); break;
+        default: return c->fail(GL_INVALID_ENUM);
+        }
+    const GLsizei all_of = std::min(room, GLsizei(v.size()));
+    std::copy(v.begin(), v.begin() + all_of, to);
+    if (length) *length = all_of;
+}
+GLint APIENTRY GetProgramResourceLocation(GLuint n, GLenum which, const GLchar* name) {
+    if (which == GL_UNIFORM) return GetUniformLocation(n, name);
+    if (which == GL_PROGRAM_INPUT) return GetAttribLocation(n, name);
+    return which == GL_PROGRAM_OUTPUT ? GetFragDataLocation(n, name) : -1;
+}
+GLint APIENTRY GetProgramResourceLocationIndex(GLuint n, GLenum, const GLchar* name) {
+    NEED(c) -1;
+    if (Program* p = program(*c, n)) for (auto& o : p->l.outputs) if (o.name == name) return o.index;
+    return -1;
+}
+void APIENTRY ShaderStorageBlockBinding(GLuint n, GLuint i, GLuint binding) {
+    NEED(c);
+    Program* p = program(*c, n);
+    if (!p) return;
+    if (binding >= 36) return c->fail(GL_INVALID_VALUE);
+    for (size_t k = 0; k < p->l.buffers.size(); ++k)
+        if (!p->l.buffers[k].counters && !i--) return void(p->buffer_binding[k] = int(binding));
+    c->fail(GL_INVALID_VALUE);
+}
+void APIENTRY ProgramParameteri(GLuint, GLenum, GLint) {}
+void APIENTRY GetProgramBinary(GLuint, GLsizei, GLsizei* length, GLenum*, void*) { NEED(c); if (length) *length = 0; c->fail(GL_INVALID_OPERATION); }
+void APIENTRY ProgramBinary(GLuint, GLenum, const void*, GLsizei) { NEED(c); c->fail(GL_INVALID_ENUM); }
+void APIENTRY ReleaseShaderCompiler() {}
+void APIENTRY GetShaderPrecisionFormat(GLenum, GLenum type, GLint* range, GLint* precision) {
+    const bool whole = type >= GL_LOW_INT;
+    range[0] = whole ? 31 : 127, range[1] = whole ? 30 : 127, *precision = whole ? 0 : 23;
 }
 
 // Before OpenGL 2 shaders and programs were objects of one kind.
@@ -532,6 +763,22 @@ void APIENTRY GetTransformFeedbackVarying(GLuint n, GLuint i, GLsizei room, GLsi
 
 // ---- Direct3D's shaders of a program -----------------------------------------------------------
 
+ID3D11ComputeShader* compute_of(Device& d, Program& p, bool swizzled) {
+    auto& s = swizzled ? p.compute_turned : p.compute;
+    if (s) return s.get();
+    std::string errors;
+    const std::string first = swizzled ? "#define SWIZZLED\n" : "";
+    Com<ID3DBlob> code = compile(first + p.l.compute, "main", "cs_5_0", &errors);
+    keep(p.l.compute, "POCKETNT_GL_COMPUTE");
+    // Barriers where the compiler does not see that all of a group come to them: OpenGL leaves that to the program.
+    // The same for places that several write to.
+    std::string with;
+    for (const auto& [number, word] : {std::pair{"X3663", "#define OWN_BARRIER\n"}, {"X3694", "#define ANY_WRITER\n"}, {"X3663", "#define OWN_BARRIER\n"}})
+        if (!code && errors.find(number) != std::string::npos && with.find(word) == std::string::npos) with += word, errors.clear(), code = compile(first + with + p.l.compute, "main", "cs_5_0", &errors);
+    if (!code) return p.log = errors, nullptr;
+    if (FAILED(d.device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, s.put()))) return p.log = "ERROR: Direct3D does not take the shader\n", nullptr;
+    return s.get();
+}
 Program::Shaders* shaders_of(Device& d, Program& p, bool swizzled) {
     Program::Shaders& s = p.shaders[swizzled];
     if (s.fragment) return &s;
@@ -540,8 +787,8 @@ Program::Shaders* shaders_of(Device& d, Program& p, bool swizzled) {
     const Com<ID3DBlob> v = compile(first + p.l.vertex, "main", "vs_5_0", &errors);
     const Com<ID3DBlob> g = v && !p.l.geometry.empty() ? compile(first + p.l.geometry, "main", "gs_5_0", &errors) : Com<ID3DBlob>();
     if (!v || (!g && !p.l.geometry.empty())) return p.log = errors, nullptr;
-    for (;;) {
-        const std::string all = first + (p.no_gradients ? "#define NO_GRADIENTS\n" : "");
+    for (bool derivatives = true;;) {
+        const std::string all = first + (p.no_gradients ? "#define NO_GRADIENTS\n" : "") + (derivatives ? "" : "#define NO_DERIVATIVES\n");
         const Com<ID3DBlob> f = compile(all + p.l.fragment, "main", "ps_5_0", &errors);
         if (f) {
             if (FAILED(d.device->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, s.vertex.put())) ||
@@ -552,6 +799,8 @@ Program::Shaders* shaders_of(Device& d, Program& p, bool swizzled) {
             if (!p.code) p.code = v;
             return &s;
         }
+        // How much something differs from the next pixel, where it was read from an image that is also written: Direct3D does not say.
+        if (derivatives && errors.find("X3662") != std::string::npos) { derivatives = false; continue; }
         if (p.no_gradients || errors.find("gradient") == std::string::npos) return p.log = errors, nullptr;
         p.no_gradients = true;
     }
@@ -598,6 +847,11 @@ const Entry program_functions[] = {
     F(GetProgramiv), F(GetActiveUniform), F(GetActiveAttrib), F(GetAttribLocation), F(GetFragDataLocation), F(GetUniformLocation), EACH(f), EACH(i), EACH(ui), F(UniformMatrix2fv),
     F(UniformMatrix3fv), F(UniformMatrix4fv), F(UniformMatrix2x3fv), F(UniformMatrix3x2fv), F(UniformMatrix2x4fv), F(UniformMatrix4x2fv), F(UniformMatrix3x4fv), F(UniformMatrix4x3fv),
     F(GetUniformfv), F(GetUniformiv), F(GetUniformuiv), F(GetAttachedShaders), F(GetActiveUniformName), F(TransformFeedbackVaryings), F(GetTransformFeedbackVarying), F(BindFragDataLocationIndexed), F(GetFragDataIndex), F(GetUniformBlockIndex), F(UniformBlockBinding), F(GetActiveUniformBlockName), F(GetActiveUniformBlockiv), F(GetUniformIndices), F(GetActiveUniformsiv),
+#undef EACH
+#define EACH(s) F(ProgramUniform1##s), F(ProgramUniform2##s), F(ProgramUniform3##s), F(ProgramUniform4##s), F(ProgramUniform1##s##v), F(ProgramUniform2##s##v), F(ProgramUniform3##s##v), F(ProgramUniform4##s##v)
+    EACH(f), EACH(i), EACH(ui), F(ProgramUniformMatrix2fv), F(ProgramUniformMatrix3fv), F(ProgramUniformMatrix4fv), F(ProgramUniformMatrix2x3fv), F(ProgramUniformMatrix3x2fv), F(ProgramUniformMatrix2x4fv), F(ProgramUniformMatrix4x2fv),
+    F(ProgramUniformMatrix3x4fv), F(ProgramUniformMatrix4x3fv), F(GetProgramInterfaceiv), F(GetProgramResourceIndex), F(GetProgramResourceName), F(GetProgramResourceiv), F(GetProgramResourceLocation), F(GetProgramResourceLocationIndex),
+    F(ShaderStorageBlockBinding), F(ProgramParameteri), F(GetProgramBinary), F(ProgramBinary), F(ReleaseShaderCompiler), F(GetShaderPrecisionFormat),
 #undef EACH
     F(DeleteObjectARB), F(GetInfoLogARB), F(GetObjectParameterivARB), {"glCreateShaderObjectARB", reinterpret_cast<PROC>(CreateShader)}, {"glCreateProgramObjectARB", reinterpret_cast<PROC>(CreateProgram)},
     {"glAttachObjectARB", reinterpret_cast<PROC>(AttachShader)}, {"glDetachObjectARB", reinterpret_cast<PROC>(DetachShader)}, {"glUseProgramObjectARB", reinterpret_cast<PROC>(Listed<UseProgram>::f)},

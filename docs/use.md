@@ -65,20 +65,26 @@ do that. Android keeps some shortcuts for itself; from Android 17 on, Win and Al
 
 On the default Windows keyboard, a physical keyboard types with the layout chosen in Android. To use another Windows keyboard,
 open **More → Additional Windows keyboards**, select the keyboards you want and save. Save your work before restarting Windows.
-This uses keyboard files already in Windows and needs no language pack. In a Windows program, press and release **Alt+Shift**
-to change languages. Android keeps **Alt+Space**, **Ctrl+Space** and **Meta+Space**.
+This uses keyboard files already in Windows and needs no language pack. The first time the app runs, it turns on the Windows
+keyboard of each language the phone uses.
 
-For paragraph direction in editors that support it, hold **Ctrl** and tap **Right Shift** for right-to-left or **Left Shift**
-for left-to-right. The current keyboard stays selected. One Hebrew keyboard is enough.
+In a Windows program, **Alt+Shift** changes the input language and **Ctrl+Right Shift** goes to the next keyboard,
+**Ctrl+Left Shift** to the previous one, as on Windows. One keyboard per language is enough. The focused window hears
+`WM_INPUTLANGCHANGE`. Android keeps **Alt+Space**, **Ctrl+Space** and **Meta+Space**.
 
-To also cycle keyboards with Ctrl+Shift, turn on *Ctrl+Shift also switches keyboards within a language* in the same menu.
-This option is off by default because it can change the keyboard when you set paragraph direction. For example, with *Hebrew*
-and *Hebrew Standard* selected, **Alt+Shift** takes you to Hebrew and **Ctrl+Shift** cycles between the two keyboards.
-PocketNT shows the keyboard name after each switch.
+In editors that support paragraph direction, **Ctrl+Right Shift** sets the paragraph right-to-left (RTL) and
+**Ctrl+Left Shift** left-to-right (LTR): the chord still reaches the program, and the keyboard switches too.
+**Ctrl+Shift** switching can be turned off with *Ctrl+Shift switches keyboards* in the same menu; with it off,
+Ctrl+Right Shift / Ctrl+Left Shift only reach the program, so they set the paragraph direction and the keyboard
+stays as it is. PocketNT shows the keyboard name after each switch.
 
 *Mouse and trackpad for Windows only* is in the menu while one is connected. Android then keeps no gestures and no edges of the screen for
 itself, and the pointer is the one of the virtual mouse. Choose it again to go back. Games that keep the mouse in their window need this; a
 finger can still tap outside of it.
+
+*Keyboard with keys for Windows only* is there too while such a keyboard is connected. Its letters then go to Windows at once, and never to Android's
+input method. Without it, an input method that makes characters of several letters gets them first, with Backspace, Esc and the arrows, and a tap of
+Shift switches it. **Ctrl+Alt+Space** brings the keyboard of the screen, or sends it away.
 
 ## Game controllers
 

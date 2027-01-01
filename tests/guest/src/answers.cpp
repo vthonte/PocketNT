@@ -369,10 +369,12 @@ static void runs() {
     };
     auto ask = [&](HANDLE process, HANDLE f, ULONG size = sizeof(HANDLE)) { return (ULONG)query(process, 44, &f, size, nullptr); };
     HANDLE its = file(one, FILE_EXECUTE), other = file(two, FILE_EXECUTE), read = file(one, FILE_READ_DATA);
+    HANDLE bare = nullptr;  // CreateFileW always asks for SYNCHRONIZE too
+    DuplicateHandle(GetCurrentProcess(), its, GetCurrentProcess(), &bare, FILE_EXECUTE, FALSE, 0);
     HANDLE by_id = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pi.dwProcessId), limited = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pi.dwProcessId);
     printf("started: %d, runs its file: %lx, by id %lx, another with the same content: %lx\n", ok, ask(pi.hProcess, its), ask(by_id, its), ask(by_id, other));
-    printf("rights: to read only %lx, limited %lx; length %lx, no file %lx, a process %lx\n", ask(by_id, read), ask(limited, its), ask(by_id, its, 4),
-           ask(by_id, nullptr), ask(by_id, by_id));
+    printf("rights: to read only %lx, to execute only %lx, limited %lx; length %lx, no file %lx, a process %lx\n", ask(by_id, read), ask(by_id, bare),
+           ask(limited, its), ask(by_id, its, 4), ask(by_id, nullptr), ask(by_id, by_id));
     ok = MoveFileW(one, moved);
     CopyFileW(cmd, one, FALSE);
     HANDLE now = file(moved, FILE_EXECUTE), instead = file(one, FILE_EXECUTE);
@@ -380,7 +382,7 @@ static void runs() {
     TerminateProcess(pi.hProcess, 0);
     WaitForSingleObject(pi.hProcess, 5000);
     printf("ended: %lx\n", ask(pi.hProcess, now));
-    for (HANDLE h : {its, other, read, by_id, limited, now, instead, pi.hThread, pi.hProcess}) CloseHandle(h);
+    for (HANDLE h : {its, other, read, bare, by_id, limited, now, instead, pi.hThread, pi.hProcess}) CloseHandle(h);
     DeleteFileW(one), DeleteFileW(two), DeleteFileW(moved);
 }
 

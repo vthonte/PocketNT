@@ -142,6 +142,7 @@
     <string name="display_restart_about">Die neue Skalierung wird wirksam, sobald Windows neu gestartet wird.</string>
     <string name="bar_mouse">Maus</string>
     <string name="bar_capture">Maus und Touchpad nur für Windows</string>
+    <string name="bar_keys">Physische Tastatur nur für Windows</string>
     <string name="capture_on">Gesten mit drei und vier Fingern auf dem Touchpad und die Bildschirmränder gehören jetzt Windows. Tippen Sie auf den Bildschirm oder auf die Menütaste der Taskleiste, um den Zeiger zurückzubekommen.</string>
     <string name="capture_off">Die Maus wird wieder mit Android geteilt.</string>
     <string name="bar_own_window">Eigenes Fenster</string>

@@ -42,23 +42,60 @@ int Texture::all_levels() const {
     return n;
 }
 
+static ULONGLONG key(int level, int layer, int more = 0) { return ULONGLONG(1) << 63 | ULONGLONG(more) << 48 | ULONGLONG(u_short(layer)) << 16 | ULONGLONG(level); }
+static DXGI_FORMAT any_kind(DXGI_FORMAT f) {  // of the same size, to be looked at in several ways
+    switch (f) {
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32A32_SINT: return DXGI_FORMAT_R32G32B32A32_TYPELESS;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_SNORM: case DXGI_FORMAT_R16G16B16A16_UINT: case DXGI_FORMAT_R16G16B16A16_SINT: return DXGI_FORMAT_R16G16B16A16_TYPELESS;
+    case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R32G32_SINT: return DXGI_FORMAT_R32G32_TYPELESS;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_SNORM: case DXGI_FORMAT_R8G8B8A8_UINT: case DXGI_FORMAT_R8G8B8A8_SINT: return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_UNORM: case DXGI_FORMAT_R16G16_SNORM: case DXGI_FORMAT_R16G16_UINT: case DXGI_FORMAT_R16G16_SINT: return DXGI_FORMAT_R16G16_TYPELESS;
+    case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_SINT: return DXGI_FORMAT_R32_TYPELESS;
+    case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R10G10B10A2_UINT: return DXGI_FORMAT_R10G10B10A2_TYPELESS;
+    case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R8G8_SNORM: case DXGI_FORMAT_R8G8_UINT: case DXGI_FORMAT_R8G8_SINT: return DXGI_FORMAT_R8G8_TYPELESS;
+    case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_R16_SNORM: case DXGI_FORMAT_R16_UINT: case DXGI_FORMAT_R16_SINT: return DXGI_FORMAT_R16_TYPELESS;
+    case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_SNORM: case DXGI_FORMAT_R8_UINT: case DXGI_FORMAT_R8_SINT: return DXGI_FORMAT_R8_TYPELESS;
+    case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB: return DXGI_FORMAT_BC1_TYPELESS;
+    case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC2_UNORM_SRGB: return DXGI_FORMAT_BC2_TYPELESS;
+    case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB: return DXGI_FORMAT_BC3_TYPELESS;
+    case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB: return DXGI_FORMAT_BC7_TYPELESS;
+    default: return f;
+    }
+}
+bool Texture::remake(Device& dev, bool write, bool other_formats) {
+    Texture& t = origin ? *origin : *this;
+    write = write || t.written, other_formats = other_formats || t.recast;
+    if (t.gpu && (write != t.written || other_formats != t.recast)) {
+        const u_int had = t.present;
+        t.written = write, t.recast = other_formats;
+        if (!t.make(dev, t.f, t.w, t.h, t.d, t.levels, t.samples)) return false;
+        t.present = had;
+    }
+    return sync(), bool(gpu);
+}
+void Texture::sync() {
+    if (origin && gpu.get() != origin->gpu.get()) gpu = origin->gpu, views.clear(), targets.clear(), depths.clear(), images.clear();
+}
+
 bool Texture::make(Device& dev, const TextureFormat* format, int width_, int height_, int depth_, int count, int many) {
     const Texture old = *this;
     f = format, w = width_, h = height_, d = depth_, levels = count, samples = many;
-    gpu.reset(), views.clear(), targets.clear(), depths.clear();
-    const UINT bind = D3D11_BIND_SHADER_RESOURCE | (f->depth() ? D3D11_BIND_DEPTH_STENCIL : f->target != DXGI_FORMAT_UNKNOWN ? D3D11_BIND_RENDER_TARGET : 0);
+    gpu.reset(), views.clear(), targets.clear(), depths.clear(), images.clear();
+    origin.reset(), from_level = from_layer = 0;
+    const DXGI_FORMAT kind = recast ? any_kind(f->resource) : f->resource;
+    const UINT bind = (written && samples == 1 && !f->depth() && f->target != DXGI_FORMAT_UNKNOWN ? D3D11_BIND_UNORDERED_ACCESS : 0) | D3D11_BIND_SHADER_RESOURCE | (f->depth() ? D3D11_BIND_DEPTH_STENCIL : f->target != DXGI_FORMAT_UNKNOWN ? D3D11_BIND_RENDER_TARGET : 0);
     const UINT misc = bind & D3D11_BIND_RENDER_TARGET && samples == 1 && !f->whole() ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     HRESULT r;
     if (target == GL_TEXTURE_3D) {
-        const D3D11_TEXTURE3D_DESC t{UINT(w), UINT(h), UINT(d), UINT(levels), f->resource, D3D11_USAGE_DEFAULT, bind, 0, misc};
+        const D3D11_TEXTURE3D_DESC t{UINT(w), UINT(h), UINT(d), UINT(levels), kind, D3D11_USAGE_DEFAULT, bind, 0, misc};
         r = dev.device->CreateTexture3D(&t, nullptr, reinterpret_cast<ID3D11Texture3D**>(gpu.put()));
     } else if (target == GL_TEXTURE_1D || target == GL_TEXTURE_1D_ARRAY) {
-        const D3D11_TEXTURE1D_DESC t{UINT(w), UINT(levels), UINT(layers()), f->resource, D3D11_USAGE_DEFAULT, bind, 0, misc};
+        const D3D11_TEXTURE1D_DESC t{UINT(w), UINT(levels), UINT(layers()), kind, D3D11_USAGE_DEFAULT, bind, 0, misc};
         r = dev.device->CreateTexture1D(&t, nullptr, reinterpret_cast<ID3D11Texture1D**>(gpu.put()));
     } else {
         // Compressed ones have whole blocks for Direct3D at the first level.
         const UINT round = f->block ? 3 : 0;
-        const D3D11_TEXTURE2D_DESC t{(UINT(w) + round) & ~round, (UINT(h) + round) & ~round, UINT(levels), UINT(layers()), f->resource, {UINT(samples), 0}, D3D11_USAGE_DEFAULT, bind, 0,
+        const D3D11_TEXTURE2D_DESC t{(UINT(w) + round) & ~round, (UINT(h) + round) & ~round, UINT(levels), UINT(layers()), kind, {UINT(samples), 0}, D3D11_USAGE_DEFAULT, bind, 0,
                                      misc | (target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY ? UINT(D3D11_RESOURCE_MISC_TEXTURECUBE) : 0)};
         r = dev.device->CreateTexture2D(&t, nullptr, reinterpret_cast<ID3D11Texture2D**>(gpu.put()));
     }
@@ -71,7 +108,7 @@ bool Texture::make(Device& dev, const TextureFormat* format, int width_, int hei
     if (old.gpu && old.f == f && old.samples == samples && old.layers() == layers())
         for (int l = 0; l < std::min(levels, old.levels); ++l) {
             if (!(old.present >> l & 1) || old.width(l) != width(l) || old.height(l) != height(l) || old.depth(l) != depth(l)) continue;
-            for (int k = 0; k < layers(); ++k) dev.context->CopySubresourceRegion(gpu.get(), l + k * levels, 0, 0, 0, old.gpu.get(), l + k * old.levels, nullptr);
+            for (int k = 0; k < layers(); ++k) dev.context->CopySubresourceRegion(gpu.get(), sub(l, k), 0, 0, 0, old.gpu.get(), old.sub(l, k), nullptr);
             present |= 1u << l;
         }
     return true;
@@ -80,81 +117,130 @@ bool Texture::make(Device& dev, const TextureFormat* format, int width_, int hei
 ID3D11ShaderResourceView* Texture::view(Device& dev) {
     D3D11_SHADER_RESOURCE_VIEW_DESC v{};
     if (target == GL_TEXTURE_BUFFER) {
-        ID3D11Buffer* b = buffer ? buffer->on_gpu(dev) : nullptr;
-        if (!b || !f) return nullptr;
+        ID3D11Buffer* b = buffer ? buffer->on_gpu(dev, buffer->storage) : nullptr;
+        if (!b || !f || buffer_at >= buffer->data.size()) return nullptr;
         if (b != seen) views.clear(), seen = b;
         auto& to = views[0];
         if (!to) {
             v.Format = f->view, v.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-            v.Buffer.NumElements = UINT(buffer->data.size() / std::max(1, pixel_bytes(f->format, f->type)));
+            const size_t bytes = size_t(std::max(1, pixel_bytes(f->format, f->type))), have = buffer->data.size() - buffer_at;
+            v.Buffer.FirstElement = UINT(buffer_at / bytes), v.Buffer.NumElements = UINT((buffer_size ? std::min(buffer_size, have) : have) / bytes);
             if (FAILED(dev.device->CreateShaderResourceView(b, &v, to.put()))) return nullptr;
         }
         return to.get();
     }
+    sync();
     if (!gpu) return nullptr;
     int from = std::clamp(base, 0, levels - 1), to = from;
     while (to < std::min(levels - 1, max) && present >> (to + 1) & 1) ++to;
-    auto& at = views[ULONGLONG(from) << 8 | ULONGLONG(to)];
+    auto& at = views[ULONGLONG(stencil) << 16 | ULONGLONG(from) << 8 | ULONGLONG(to)];
     if (at) return at.get();
-    const UINT n = UINT(to - from + 1), first = UINT(from), count = UINT(layers());
-    v.Format = f->view;
+    const UINT n = UINT(to - from + 1), first = UINT(from_level + from), count = UINT(layers()), at0 = UINT(from_layer);
+    v.Format = !stencil ? f->view : f->resource == DXGI_FORMAT_R24G8_TYPELESS ? DXGI_FORMAT_X24_TYPELESS_G8_UINT : f->resource == DXGI_FORMAT_R32G8X24_TYPELESS ? DXGI_FORMAT_X32_TYPELESS_G8X24_UINT : f->view;
     switch (target) {
     case GL_TEXTURE_1D: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1D, v.Texture1D = {first, n}; break;
-    case GL_TEXTURE_1D_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1DARRAY, v.Texture1DArray = {first, n, 0, count}; break;
-    case GL_TEXTURE_2D_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {first, n, 0, count}; break;
+    case GL_TEXTURE_1D_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1DARRAY, v.Texture1DArray = {first, n, at0, count}; break;
+    case GL_TEXTURE_2D_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {first, n, at0, count}; break;
     case GL_TEXTURE_3D: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D, v.Texture3D = {first, n}; break;
-    case GL_TEXTURE_CUBE_MAP: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE, v.TextureCube = {first, n}; break;
-    case GL_TEXTURE_CUBE_MAP_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY, v.TextureCubeArray = {first, n, 0, count / 6}; break;
-    case GL_TEXTURE_2D_MULTISAMPLE_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY, v.Texture2DMSArray = {0, count}; break;
+    case GL_TEXTURE_CUBE_MAP:
+        if (origin) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY, v.TextureCubeArray = {first, n, at0, 1};
+        else v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE, v.TextureCube = {first, n};
+        break;
+    case GL_TEXTURE_CUBE_MAP_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY, v.TextureCubeArray = {first, n, at0, count / 6}; break;
+    case GL_TEXTURE_2D_MULTISAMPLE_ARRAY: v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY, v.Texture2DMSArray = {at0, count}; break;
     case GL_TEXTURE_2D_MULTISAMPLE: v.ViewDimension = samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D, v.Texture2D = {0, 1}; break;
     default: v.ViewDimension = samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D, v.Texture2D = {first, n};
+        if (samples == 1 && origin && origin->layers() > 1) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {first, n, at0, 1};
     }
     if (FAILED(dev.device->CreateShaderResourceView(gpu.get(), &v, at.put()))) say("[pntgl] no view of a texture %04x, format %04x", target, f->internal);
     return at.get();
 }
 
-static ULONGLONG key(int level, int layer, int more = 0) { return ULONGLONG(1) << 63 | ULONGLONG(more) << 48 | ULONGLONG(u_short(layer)) << 16 | ULONGLONG(level); }
+
+// A level, all of its layers (layer -1) or one, as something that a shader reads and writes by whole places.
+ID3D11View* Texture::image(Device& dev, int level, int layer, const TextureFormat* as, bool write) {
+    if (target == GL_TEXTURE_BUFFER) {
+        const int bytes = pixel_bytes(as->format, as->type);
+        return buffer && bytes ? buffer->part(dev, buffer_at, buffer_size, as->target, bytes, write) : nullptr;
+    }
+    sync();
+    if (!gpu || level < 0 || level >= levels || samples > 1 || as->target == DXGI_FORMAT_UNKNOWN) return nullptr;
+    const Texture& own = origin ? *origin : *this;
+    if ((write && !own.written) || (as->target != own.f->resource && !own.recast && any_kind(own.f->resource) != own.f->resource))
+        if (!remake(dev, write, as->target != own.f->resource)) return nullptr;
+    auto& at = images[ULONGLONG(as->target) << 40 | key(level, layer, write)];
+    if (at) return at.get();
+    const bool array = target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY || own.layers() > 1;
+    const UINT l = UINT(from_level + level), first = UINT(from_layer + std::max(layer, 0)), n = layer < 0 ? UINT(layers()) : 1;
+    HRESULT r;
+    if (write) {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC v{};
+        v.Format = as->target;
+        if (target == GL_TEXTURE_3D) v.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D, v.Texture3D = {l, layer < 0 ? 0 : UINT(layer), layer < 0 ? UINT(depth(level)) : 1};
+        else if (target == GL_TEXTURE_1D) v.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE1D, v.Texture1D = {l};
+        else if (target == GL_TEXTURE_1D_ARRAY) v.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE1DARRAY, v.Texture1DArray = {l, first, n};
+        else if (array) v.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {l, first, n};
+        else v.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, v.Texture2D = {l};
+        r = dev.device->CreateUnorderedAccessView(gpu.get(), &v, reinterpret_cast<ID3D11UnorderedAccessView**>(at.put()));
+    } else {
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        v.Format = as->target;
+        if (target == GL_TEXTURE_3D) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D, v.Texture3D = {l, 1};
+        else if (target == GL_TEXTURE_1D) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1D, v.Texture1D = {l, 1};
+        else if (target == GL_TEXTURE_1D_ARRAY) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1DARRAY, v.Texture1DArray = {l, 1, first, n};
+        else if (array) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {l, 1, first, n};
+        else v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, v.Texture2D = {l, 1};
+        r = dev.device->CreateShaderResourceView(gpu.get(), &v, reinterpret_cast<ID3D11ShaderResourceView**>(at.put()));
+    }
+    if (FAILED(r)) say("[pntgl] no image of a texture %04x, format %04x as %04x: %08lx", target, f->internal, as->internal, r);
+    return at.get();
+}
 
 ID3D11ShaderResourceView* Texture::view(Device& dev, int level, int layer) {
+    sync();
     if (!gpu || level >= levels || target == GL_TEXTURE_3D || target == GL_TEXTURE_1D || target == GL_TEXTURE_1D_ARRAY || samples > 1) return nullptr;
     auto& at = views[key(level, layer)];
     if (at) return at.get();
     D3D11_SHADER_RESOURCE_VIEW_DESC v{};
     v.Format = f->view;
-    if (layers() == 1) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, v.Texture2D = {UINT(level), 1};
-    else v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {UINT(level), 1, UINT(layer), 1};
+    if ((origin ? origin->layers() : layers()) == 1) v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, v.Texture2D = {UINT(from_level + level), 1};
+    else v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {UINT(from_level + level), 1, UINT(from_layer + layer), 1};
     dev.device->CreateShaderResourceView(gpu.get(), &v, at.put());
     return at.get();
 }
 
 ID3D11RenderTargetView* Texture::draw_on(Device& dev, int level, int layer, bool srgb) {
+    sync();
     if (!gpu || level >= levels || f->depth() || f->target == DXGI_FORMAT_UNKNOWN) return nullptr;
+    const int whole = origin ? origin->layers() : layers();
     auto& at = targets[key(level, layer, srgb)];
     if (at) return at.get();
     D3D11_RENDER_TARGET_VIEW_DESC v{};
     v.Format = srgb ? f->view : f->target;
-    const UINT l = UINT(level), first = UINT(std::max(layer, 0)), n = layer < 0 ? UINT(target == GL_TEXTURE_3D ? depth(level) : layers()) : 1;
+    const UINT l = UINT(from_level + level), first = UINT(from_layer + std::max(layer, 0)), n = layer < 0 ? UINT(target == GL_TEXTURE_3D ? depth(level) : layers()) : 1;
     if (target == GL_TEXTURE_3D) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE3D, v.Texture3D = {l, first, n};
     else if (target == GL_TEXTURE_1D) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE1D, v.Texture1D = {l};
     else if (target == GL_TEXTURE_1D_ARRAY) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE1DARRAY, v.Texture1DArray = {l, first, n};
-    else if (samples > 1 && layers() == 1) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+    else if (samples > 1 && whole == 1) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
     else if (samples > 1) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY, v.Texture2DMSArray = {first, n};
-    else if (layers() == 1) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, v.Texture2D = {l};
+    else if (whole == 1) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, v.Texture2D = {l};
     else v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {l, first, n};
     if (FAILED(dev.device->CreateRenderTargetView(gpu.get(), &v, at.put()))) say("[pntgl] nothing can be drawn on a texture %04x, format %04x", target, f->internal);
     return at.get();
 }
 
 ID3D11DepthStencilView* Texture::depth_of(Device& dev, int level, int layer) {
+    sync();
     if (!gpu || level >= levels || !f->depth()) return nullptr;
+    const int whole = origin ? origin->layers() : layers();
     auto& at = depths[key(level, layer)];
     if (at) return at.get();
     D3D11_DEPTH_STENCIL_VIEW_DESC v{};
     v.Format = f->target;
-    const UINT l = UINT(level), first = UINT(std::max(layer, 0)), n = layer < 0 ? UINT(layers()) : 1;
-    if (samples > 1 && layers() == 1) v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+    const UINT l = UINT(from_level + level), first = UINT(from_layer + std::max(layer, 0)), n = layer < 0 ? UINT(layers()) : 1;
+    if (samples > 1 && whole == 1) v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
     else if (samples > 1) v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY, v.Texture2DMSArray = {first, n};
-    else if (layers() == 1) v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D, v.Texture2D = {l};
+    else if (whole == 1) v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D, v.Texture2D = {l};
     else v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY, v.Texture2DArray = {l, first, n};
     if (FAILED(dev.device->CreateDepthStencilView(gpu.get(), &v, at.put()))) say("[pntgl] no depth on a texture %04x, format %04x", target, f->internal);
     return at.get();
@@ -201,6 +287,11 @@ u_char* Context::pixels(const Store& s, GLenum target, const void* at, int w, in
     if (b == bound.end() || !b->second) return at ? static_cast<u_char*>(const_cast<void*>(at)) + skip : nullptr;
     const size_t from = reinterpret_cast<size_t>(at) + skip;
     if (w && h && d && from + (d - 1) * *image + (h - 1) * *row + size_t(w) * bytes > b->second->data.size()) return fail(GL_INVALID_OPERATION), nullptr;
+    if (b->second->newer) {
+        Lock l(*Device::get());
+        b->second->here(*Device::get());
+    }
+    if (target == GL_PIXEL_PACK_BUFFER && w && h && d) b->second->touch(from, from + (d - 1) * *image + (h - 1) * *row + size_t(w) * bytes);
     return b->second->data.data() + from;
 }
 
@@ -230,6 +321,7 @@ std::shared_ptr<Texture> bound(Context& c, GLenum target) {
         t = std::make_shared<Texture>(), t->target = whole_of(target);
         if (t->target == GL_TEXTURE_RECTANGLE) t->s.min = GL_LINEAR, t->s.wrap[0] = t->s.wrap[1] = t->s.wrap[2] = GL_CLAMP_TO_EDGE;
     }
+    t->sync();
     return t;
 }
 
@@ -278,7 +370,7 @@ void write(Device& dev, Texture& t, int level, int x, int y, int z, int w, int h
     const UINT round = t.f->block ? 3 : 0;
     const D3D11_BOX b{UINT(x), UINT(low), 0, (UINT(x + w) + round) & ~round, (UINT(low + high) + round) & ~round, 1};
     for (int k = 0; k < count; ++k)
-        dev.context->UpdateSubresource(t.gpu.get(), level + (first + k) * t.levels, all && !lines ? nullptr : &b, from + k * (lines ? row : image), UINT(row), UINT(image));
+        dev.context->UpdateSubresource(t.gpu.get(), t.sub(level, first + k), all && !lines ? nullptr : &b, from + k * (lines ? row : image), UINT(row), UINT(image));
 }
 
 void upload(Context& c, Device& dev, Texture& t, int level, int x, int y, int z, int w, int h, int d, GLenum format, GLenum type, const void* data) {
@@ -433,7 +525,7 @@ void APIENTRY TexBuffer(GLenum target, GLenum internal, GLuint n) {
     if (target != GL_TEXTURE_BUFFER || !f) return c->fail(GL_INVALID_ENUM);
     Lock l(*Device::get());
     const auto b = c->share->buffers.find(n);
-    t->f = f, t->buffer = b == c->share->buffers.end() ? nullptr : b->second, t->views.clear(), t->seen = nullptr;
+    t->f = f, t->buffer = b == c->share->buffers.end() ? nullptr : b->second, t->views.clear(), t->seen = nullptr, t->buffer_at = t->buffer_size = 0;
 }
 
 void APIENTRY GenerateMipmap(GLenum target) {
@@ -515,6 +607,7 @@ void parameter(GLenum target, GLenum what, const T* v, bool many) {
         }
         return;
     }
+    case GL_DEPTH_STENCIL_TEXTURE_MODE: return void(t->stencil = GLenum(v[0]) == GL_STENCIL_INDEX);
     case GL_TEXTURE_PRIORITY: case GL_DEPTH_TEXTURE_MODE: case GL_GENERATE_MIPMAP: return;
     }
     say("[pntgl] glTexParameter: %04x is not there yet", what);
@@ -533,6 +626,12 @@ void get_parameter(GLenum target, GLenum what, T* to) {
     case GL_TEXTURE_BASE_LEVEL: return void(*to = T(t->base));
     case GL_TEXTURE_MAX_LEVEL: return void(*to = T(t->max));
     case GL_TEXTURE_IMMUTABLE_FORMAT: return void(*to = T(t->fixed));
+    case GL_TEXTURE_IMMUTABLE_LEVELS: case GL_TEXTURE_VIEW_NUM_LEVELS: return void(*to = T(t->fixed ? t->levels : 0));
+    case GL_TEXTURE_VIEW_NUM_LAYERS: return void(*to = T(t->fixed ? t->layers() : 0));
+    case GL_TEXTURE_VIEW_MIN_LEVEL: return void(*to = T(t->from_level));
+    case GL_TEXTURE_VIEW_MIN_LAYER: return void(*to = T(t->from_layer));
+    case GL_DEPTH_STENCIL_TEXTURE_MODE: return void(*to = T(t->stencil ? GL_STENCIL_INDEX : GL_DEPTH_COMPONENT));
+    case GL_IMAGE_FORMAT_COMPATIBILITY_TYPE: return void(*to = T(GL_IMAGE_FORMAT_COMPATIBILITY_BY_SIZE));
     case GL_TEXTURE_SWIZZLE_R: case GL_TEXTURE_SWIZZLE_G: case GL_TEXTURE_SWIZZLE_B: case GL_TEXTURE_SWIZZLE_A: return void(*to = T(t->swizzle[what - GL_TEXTURE_SWIZZLE_R]));
     case GL_TEXTURE_SWIZZLE_RGBA: return void(std::copy(t->swizzle, t->swizzle + 4, to));
     }
@@ -618,9 +717,9 @@ void APIENTRY GetTexImage(GLenum target, GLint level, GLenum format, GLenum type
     Device& dev = *Device::get();
     Lock l(dev);
     bool good = true;
-    if (lines) for (int k = 0; k < h; ++k) good &= read_back(dev, t->gpu.get(), level + k * t->levels, 0, t->f, 0, 0, w, 1, w, 1, {format, type}, p + k * row, row);
+    if (lines) for (int k = 0; k < h; ++k) good &= read_back(dev, t->gpu.get(), t->sub(level, k), 0, t->f, 0, 0, w, 1, w, 1, {format, type}, p + k * row, row);
     else for (int k = 0; k < d; ++k)
-        good &= read_back(dev, t->gpu.get(), t->target == GL_TEXTURE_3D ? level : level + (first + k) * t->levels, t->target == GL_TEXTURE_3D ? k : 0, t->f, 0, 0, w, h, w, h, {format, type}, p + k * image, row);
+        good &= read_back(dev, t->gpu.get(), t->sub(level, first + k), t->target == GL_TEXTURE_3D ? k : 0, t->f, 0, 0, w, h, w, h, {format, type}, p + k * image, row);
     if (!good) c->fail(GL_OUT_OF_MEMORY);
 }
 
@@ -708,7 +807,7 @@ void APIENTRY GetCompressedTexImage(GLenum target, GLint level, void* to) {
     Com<ID3D11Texture2D> here;
     if (t->target == GL_TEXTURE_3D || FAILED(dev.device->CreateTexture2D(&desc, nullptr, here.put()))) return c->fail(GL_OUT_OF_MEMORY);
     for (int k = 0; k < d; ++k) {
-        dev.context->CopySubresourceRegion(here.get(), 0, 0, 0, 0, t->gpu.get(), level + (first + k) * t->levels, nullptr);
+        dev.context->CopySubresourceRegion(here.get(), 0, 0, 0, 0, t->gpu.get(), t->sub(level, first + k), nullptr);
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(dev.context->Map(here.get(), 0, D3D11_MAP_READ, 0, &m))) return c->fail(GL_OUT_OF_MEMORY);
         for (size_t y = 0; y < rows; ++y) memcpy(p + (size_t(k) * rows + y) * row, static_cast<u_char*>(m.pData) + y * m.RowPitch, row);

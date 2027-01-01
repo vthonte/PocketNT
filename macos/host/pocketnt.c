@@ -4,6 +4,7 @@
 // Linux only. It turns itself off when nobody has used it for a while.
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mach-o/dyld.h>
 #include <mach/mach_time.h>
 #include <poll.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -199,6 +201,13 @@ static void usage(void) {
 }
 
 int main(int argc, char** argv) {
+    // What the Finder starts may have 256 files open, and the machine has nearly that many before a program runs (#1174).
+    struct rlimit files;
+    if (getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < 65536) {
+        const rlim_t most = files.rlim_max;
+        files.rlim_cur = most < 65536 ? most : 65536;
+        if (setrlimit(RLIMIT_NOFILE, &files) != 0 && most >= OPEN_MAX) files.rlim_cur = OPEN_MAX, setrlimit(RLIMIT_NOFILE, &files);
+    }
     char self[PATH_MAX], home[PATH_MAX];
     uint32_t size = sizeof self;
     if (_NSGetExecutablePath(self, &size) != 0 || !realpath(self, home)) fail("where am I?");

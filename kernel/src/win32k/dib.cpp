@@ -1,6 +1,7 @@
 // Device-independent bitmaps: DIB sections, conversion to and from them; pattern brushes and
 // pens; and the blits that are not plain raster operations.
 #include <cstring>
+#include <utility>
 
 #include <unistd.h>
 
@@ -64,7 +65,8 @@ bool parse(u64 info, u32 usage, Dib& d) {
         d.height = -d.height;
         d.bottom_up = false;
     }
-    if (d.width <= 0 || d.width > 32768 || d.height > 32768 || !d.bpp) return false;
+    if (d.width <= 0 || d.height < 0 || d.width > 0x100000 || d.height > 0x100000 || !d.bpp) return false;
+    if (u64(d.width) * u64(d.height) > u64(32768) * 32768) return false;
     d.stride = (u32(d.width) * d.bpp + 31) / 32 * 4;
     for (u32 i = 0; i < d.ncolors; ++i) {
         u32 px;
@@ -249,7 +251,7 @@ std::shared_ptr<Bitmap> decode(const Dib& d, u64 bits, i32 rows, u32 bytes) {
     b->width = d.width;
     b->height = rows;
     b->bpp = static_cast<u16>(d.bpp);
-    b->pixels.assign(size_t(d.width) * rows, 0);
+    b->pixels = Pixels(size_t(d.width) * rows);
     if (!bits) return b;
     if (d.compression == 1 || d.compression == 2) {
         std::vector<u8> raw = unpack_rle(d, gp<u8>(bits), bytes ? bytes : ~0u);
@@ -283,8 +285,14 @@ void Bitmap::load() {
 }
 
 void Bitmap::store(i32 top, i32 bottom) {
-    for (i32 y = std::max(top, 0); y < std::min(bottom, height); ++y)
+    std::vector<u16> old(keeps ? size_t(width) : 0);
+    for (i32 y = std::max(top, 0); y < std::min(bottom, height); ++y) {
+        u16* row = reinterpret_cast<u16*>(dib_row(y));
+        if (keeps) std::memcpy(old.data(), row, old.size() * 2);
         write_row(dib_row(y), width, bpp, colors, masks, pixels.data() + size_t(y) * width);
+        for (size_t x = 0; x < old.size(); ++x)
+            if (row[x] == (old[x] & 0x7FFF)) row[x] = old[x];
+    }
 }
 
 namespace {
@@ -313,7 +321,7 @@ std::shared_ptr<Bitmap> dib_like(const Bitmap& from, i32 width, i32 height) {
     std::memcpy(b->masks, from.masks, sizeof b->masks);
     b->compression = from.compression;
     b->shadow = from.shadow;
-    if (b->shadow) b->pixels.assign(size_t(width) * height, 0);
+    if (b->shadow) b->pixels = Pixels(size_t(width) * height);
     return b;
 }
 
@@ -349,7 +357,7 @@ NTSYS(NtGdiCreateDIBSection) {
     b->compression = d.compression;
     std::memcpy(b->per_meter, d.per_meter, sizeof b->per_meter);
     b->shadow = !(d.bpp == 32 && d.masks[0] == 0xFF0000 && d.masks[1] == 0xFF00 && d.masks[2] == 0xFF);
-    if (b->shadow) b->pixels.assign(size_t(d.width) * d.height, 0);
+    if (b->shadow) b->pixels = Pixels(size_t(d.width) * d.height);
     if (u64 out = c.arg(8)) *gp<u64>(out) = base;
     return gdi_insert(b);
 }
@@ -396,7 +404,7 @@ void session_dib(u64 h) {
     std::memcpy(b->masks, d.masks, sizeof b->masks);
     b->compression = d.compression;
     b->shadow = !(d.bpp == 32 && d.masks[0] == 0xFF0000 && d.masks[1] == 0xFF00 && d.masks[2] == 0xFF);
-    if (b->shadow) b->pixels.assign(size_t(d.width) * d.height, 0);
+    if (b->shadow) b->pixels = Pixels(size_t(d.width) * d.height);
     busy = true;
     gdi_adopt(b, d.handle);
     busy = false;
@@ -458,11 +466,11 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
     }
     if (!b) {
         h = std::abs(h);
-        if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+        if (!bitmap_fits(w, h)) return 0;
         b = std::make_shared<Bitmap>();
         b->width = w;
         b->height = h;
-        b->pixels.assign(size_t(w) * h, 0);
+        b->pixels = Pixels(size_t(w) * h);
     }
     b->bpp = 32;
     return gdi_insert(b);
@@ -586,6 +594,19 @@ static u64 raw_bits(Call& c, bool set) {
 NTSYS(NtGdiGetBitmapBits) { return raw_bits(c, false); }
 NTSYS(NtGdiSetBitmapBits) { return raw_bits(c, true); }
 
+// The screen has a palette for a program that has asked for a mode of 8 bits: the one it realized last. That one can change
+// afterwards, with AnimatePalette. All others have a screen of 32 bits, where a palette does nothing.
+static std::shared_ptr<Palette> g_realized;
+bool has_palette() { return display().mode_bits == 8 && display().mode_pid == current_pid(); }
+std::array<u32, 256> screen_palette() {
+    std::array<u32, 256> out;
+    for (u32 i = 0; i < 256; ++i) {
+        const u32 v = g_realized && i < g_realized->entries.size() ? g_realized->entries[i] : g_realized ? 0 : i * 0x10101;
+        out[i] = 0xFF000000 | (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF);
+    }
+    return out;
+}
+
 // NtGdiDoPalette(h, start, count, PALETTEENTRY*, what, inbound)
 NTSYS(NtGdiDoPalette) {
     u32 start = c.arg32(1), n = c.arg32(2), what = c.arg32(4);
@@ -604,6 +625,7 @@ NTSYS(NtGdiDoPalette) {
     }
     (void)swap;
     auto pal = gdi_get_as<Palette>(what == 3 ? stock_object(15) : c.arg(0), GDI_PALETTE);
+    if (what == 3 && has_palette() && g_realized) pal = g_realized;
     if (!pal) return 0;
     if (!p) return pal->entries.size();
     u32 k = 0;
@@ -623,6 +645,15 @@ NTSYS(NtGdiCreatePaletteInternal) {
     return gdi_insert(pal);
 }
 
+// NtGdiResizePalette(hpal, count): new entries are black
+NTSYS(NtGdiResizePalette) {
+    auto pal = gdi_get_as<Palette>(c.arg(0), GDI_PALETTE);
+    const u32 n = c.arg32(1);
+    if (!pal || !n || n > 1024) return 0;
+    pal->entries.resize(n);
+    return 1;
+}
+
 // NtGdiCreateHalftonePalette(hdc): the colours of the web, in place of the ones of the device
 NTSYS(NtGdiCreateHalftonePalette) {
     auto pal = std::make_shared<Palette>();
@@ -631,8 +662,21 @@ NTSYS(NtGdiCreateHalftonePalette) {
 }
 
 // NtUserSelectPalette(hdc, hpal, background) -> the palette before; NtUserRealizePalette(hdc)
-NTSYS(NtUserSelectPalette) { return stock_object(15); }
-NTSYS(NtUserRealizePalette) { return 0; }
+NTSYS(NtGdiSetSystemPaletteUse) { return 1; }  // SYSPAL_STATIC, until now: no program shares the colours with another here
+NTSYS(NtUserSelectPalette) {
+    auto d = gdi_get_as<Dc>(c.arg(0), GDI_DC);
+    if (!d || !gdi_get_as<Palette>(c.arg(1), GDI_PALETTE)) return 0;
+    if (!has_palette()) return stock_object(15);
+    const u64 before = std::exchange(d->palette, c.arg(1));
+    return before ? before : stock_object(15);
+}
+NTSYS(NtUserRealizePalette) {
+    if (!has_palette()) return 0;
+    auto d = gdi_get_as<Dc>(c.arg(0), GDI_DC);
+    auto pal = d ? gdi_get_as<Palette>(d->palette ? d->palette : stock_object(15), GDI_PALETTE) : nullptr;
+    if (!pal) return static_cast<u64>(-1);
+    return pal == std::exchange(g_realized, pal) ? 0 : pal->entries.size();
+}
 
 // ---- brushes and pens ---------------------------------------------------------------------
 
@@ -643,7 +687,7 @@ static u64 pattern_brush(std::shared_ptr<Bitmap> from) {
     p->width = from->width;
     p->height = from->height;
     p->bpp = from->bpp;
-    p->pixels.resize(size_t(p->width) * p->height);
+    p->pixels = Pixels(size_t(p->width) * p->height);
     for (i32 y = 0; y < p->height; ++y) std::memcpy(p->pixels.data() + size_t(y) * p->width, from->row(y), size_t(p->width) * 4);
     auto b = std::make_shared<Brush>();
     b->style = 3;

@@ -285,7 +285,7 @@ void store_l1(ShaderCacheState& st, const Key256& key, uint8_t status, const voi
 
 }  // namespace
 
-Com<ID3DBlob> compile(const std::string& text, const char* entry, const char* kind, std::string* errors) {
+static Com<ID3DBlob> compiled(const std::string& text, const char* entry, const char* kind, std::string* errors) {
     if (errors) errors->clear();
     const UINT flags = *kind == 'g' ? D3DCOMPILE_AVOID_FLOW_CONTROL : 0;
     ShaderCacheState& st = cache_state();
@@ -328,7 +328,11 @@ Com<ID3DBlob> compile(const std::string& text, const char* entry, const char* ki
     }
 
     Com<ID3DBlob> code, said;
-    if (FAILED(D3DCompile(text.data(), text.size(), nullptr, nullptr, nullptr, entry, kind, flags, 0, code.put(), said.put()))) {
+    HRESULT r = D3DCompile(text.data(), text.size(), nullptr, nullptr, nullptr, entry, kind, flags, 0, code.put(), said.put());
+    // The compiler's optimizer gives up on some large shaders, without a word about them. Without it they are fine.
+    if (FAILED(r) && said && strstr(static_cast<const char*>(said->GetBufferPointer()), "internal error"))
+        code.reset(), said.reset(), r = D3DCompile(text.data(), text.size(), nullptr, nullptr, nullptr, entry, kind, flags | D3DCOMPILE_SKIP_OPTIMIZATION, 0, code.put(), said.put());
+    if (FAILED(r)) {
         std::string err = "does not compile";
         if (said && said->GetBufferPointer() && said->GetBufferSize() > 0) {
             err.assign(static_cast<const char*>(said->GetBufferPointer()), said->GetBufferSize());
@@ -349,6 +353,7 @@ Com<ID3DBlob> compile(const std::string& text, const char* entry, const char* ki
     }
     return code;
 }
+void compile(Com<ID3DBlob>& made, const std::string& text, const char* entry, const char* kind, std::string* errors) { made = compiled(text, entry, kind, errors); }
 
 static bool start(Device& d) {
     const D3D_FEATURE_LEVEL want[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
@@ -542,11 +547,11 @@ static HGLRC WINAPI create_context(HDC dc, HGLRC share, const int* what) {
         case 0x2093: case 0x2094: case 0x2097: case 0x31B3: case 0x8256: break;  // LAYER_PLANE, FLAGS and hints
         default: return SetLastError(ERROR_INVALID_PARAMETER), nullptr;
         }
-    if (w.major > 3 || (w.major == 3 && w.minor > 3)) {
+    if (w.major > 4 || (w.major == 4 && w.minor > 3) || (w.major == 3 && w.minor > 3)) {
         say("[pntgl] OpenGL %d.%d is asked for and not there", w.major, w.minor);
         return SetLastError(0xC0070000 | 0x2095 /*ERROR_INVALID_VERSION_ARB*/), nullptr;
     }
-    w.core = w.major == 3 && w.minor >= 2 && profile & 1;
+    w.core = (w.major > 3 || (w.major == 3 && w.minor >= 2)) && profile & 1;
     const HMODULE gl = GetModuleHandleW(L"opengl32.dll");
     const auto make = reinterpret_cast<HGLRC(WINAPI*)(HDC)>(GetProcAddress(gl, "wglCreateContext"));
     const auto drop = reinterpret_cast<BOOL(WINAPI*)(HGLRC)>(GetProcAddress(gl, "wglDeleteContext"));
@@ -588,15 +593,23 @@ static int attribute(int format, int what) {
     default: return 0;
     }
 }
-static BOOL WINAPI format_numbers(HDC, int format, int, UINT n, const int* what, int* out) {
+// Windows' own formats come after ours in DescribePixelFormat's count, and programs ask about each of them: nothing of it can be used.
+// An error instead ends the search, and with it the program (older GLFW).
+static bool of_gdi(HDC dc, int format) {
+    return format > format_count && format <= DescribePixelFormat(dc, 1, 0, nullptr);
+}
+static int foreign(int what) { return what == 0x2000 ? format_count : what == 0x2003 ? 0x2025 /*no acceleration*/ : 0; }
+static BOOL WINAPI format_numbers(HDC dc, int format, int, UINT n, const int* what, int* out) {
     if (!format && n == 1 && *what == 0x2000) return *out = format_count, TRUE;  // how many there are is asked of none
-    if (format < 1 || format > format_count) return FALSE;
-    for (UINT i = 0; i < n; ++i) out[i] = attribute(format, what[i]);
+    const bool other = of_gdi(dc, format);
+    if (format < 1 || (format > format_count && !other)) return FALSE;
+    for (UINT i = 0; i < n; ++i) out[i] = other ? foreign(what[i]) : attribute(format, what[i]);
     return TRUE;
 }
-static BOOL WINAPI format_floats(HDC, int format, int, UINT n, const int* what, FLOAT* out) {
-    if (format < 1 || format > format_count) return FALSE;
-    for (UINT i = 0; i < n; ++i) out[i] = float(attribute(format, what[i]));
+static BOOL WINAPI format_floats(HDC dc, int format, int, UINT n, const int* what, FLOAT* out) {
+    const bool other = of_gdi(dc, format);
+    if (format < 1 || (format > format_count && !other)) return FALSE;
+    for (UINT i = 0; i < n; ++i) out[i] = float(other ? foreign(what[i]) : attribute(format, what[i]));
     return TRUE;
 }
 static BOOL WINAPI choose_format(HDC, const int* want, const FLOAT*, UINT room, int* out, UINT* count) {
@@ -652,7 +665,10 @@ DHGLRC WINAPI DrvCreateLayerContext(HDC dc, INT layer) {
     if (layer || !s || !s->format || !Device::get()) return 0;
     auto c = new Context;
     c->format = s->format;
-    if (const Wish* w = static_cast<Wish*>(TlsGetValue(wish_slot))) c->core = w->core;
+    if (const Wish* w = static_cast<Wish*>(TlsGetValue(wish_slot))) {
+        c->core = w->core;
+        if (w->major > 3) c->major = 4, c->minor = 3;
+    }
     return reinterpret_cast<DHGLRC>(c);
 }
 DHGLRC WINAPI DrvCreateContext(HDC dc) { return DrvCreateLayerContext(dc, 0); }

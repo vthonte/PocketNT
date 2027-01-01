@@ -1,0 +1,78 @@
+without a wish: 3.3
+with one: 4.3, 4.30
+storage: 6 18 36 21, 3, 3.5
+a structure: 1 2 3, 2, 15, 2 9, then 3.5 5 1.5 0.5
+mapped: 6 7 36 21
+numbers: 0
+groups: 32640, 3768, 312, -256, 4 4 1, 3
+indirect groups: 10, 52, 0
+barriers and cases: 2121407
+written by all: 10
+one buffer, two blocks: 0 wrong, first -1
+on a condition: 111000 51 6011 277 82
+lasting maps: 1 111 221, 0
+groups: 0
+an image: ff33ffff
+counted: 256
+read and written: 10 12 32 1
+a buffer as an image: ff0055ff
+a layer: 007700ff
+images: 0
+arrays, known here
+  0: 400000ff
+  1: 804000ff
+  2: bf8000ff
+  3: ffbf00ff
+arrays, known there, by number
+  0: 400000ff
+  1: 804000ff
+  2: bf8000ff
+  3: ffbf00ff
+by instance
+  0: 400000ff
+  1: 804000ff
+  2: bf8000ff
+  3: ffbf00ff
+by vertex
+  0: 400000ff
+  1: 804000ff
+  2: bf8000ff
+  3: ffbf00ff
+elements, by instance
+  0: 400080ff
+  1: 804040ff
+  2: bf8000ff
+  3: ffbf00ff
+elements, by vertex
+  0: 40bf00ff
+  1: 808000ff
+  2: bf4040ff
+  3: ff0080ff
+a fan: 804000ff
+indirect: 0
+fragments: 4096, up to 6363
+counter: 0 4096
+from a storage block: ff8000ff
+without pictures: 1
+fragments: 1024, up to 3131
+drawn: 0
+views: 80103000
+through a view: 332211ff, beside it: 10
+a copy: 802020ff
+stencil: 4d0000ff
+views: 0
+the second instance: ff0000ff
+not here: 000000ff
+turned over: ffffffff
+not here: 000000ff
+viewports: 1
+added: bf4040ff
+put: 800000ff
+location: 5
+state: 0
+functions: 18000 20000 12000 10000 3 -68 -4 240 8 8 4 1 16711935 -2000 1 1 3 500 4 31 0 0 0 10000 7 10500 0
+blocks: 2, 5, More at 6 with 32, group 1
+then at 9
+functions: 0
+done: 0
+[exit 0]

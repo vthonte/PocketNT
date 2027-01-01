@@ -142,6 +142,7 @@
     <string name="display_restart_about">नया डिसप्ले स्केल Windows के रीस्टार्ट होने पर लागू होगा.</string>
     <string name="bar_mouse">माउस</string>
     <string name="bar_capture">माउस और ट्रैकपैड सिर्फ़ Windows के लिए</string>
+    <string name="bar_keys">फ़िज़िकल कीबोर्ड सिर्फ़ Windows के लिए</string>
     <string name="capture_on">ट्रैकपैड पर तीन और चार उंगलियों के जेस्चर और स्क्रीन के किनारे अब Windows के लिए हैं. पॉइंटर वापस पाने के लिए स्क्रीन पर या टास्कबार के मेन्यू बटन पर टैप करें.</string>
     <string name="capture_off">माउस अब फिर से Android के साथ भी काम करेगा.</string>
     <string name="bar_own_window">अलग विंडो में खोलें</string>

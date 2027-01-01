@@ -25,6 +25,7 @@
 #include "../fs.hpp"
 #include "../hostgpu.hpp"
 #include "../hostinfo.hpp"
+#include "../ke.hpp"
 #include "../log.hpp"
 #include "../spawn.hpp"
 #include "../syscall.hpp"
@@ -38,6 +39,10 @@
 #include "internal.hpp"
 #include "win32k.hpp"
 #include "window.hpp"
+
+#ifndef __ANDROID__
+#define pthread_cond_timedwait_monotonic_np(clock, mutex, abstime) pthread_cond_clockwait(clock, mutex, CLOCK_MONOTONIC, abstime)
+#endif
 
 namespace pn::win32k {
 
@@ -127,9 +132,17 @@ Object::~Object() {
     u64 whole = 0;
     if (owned) AddressSpace::get().free(memory, whole, MEM_RELEASE);
 }
+// As EnumDisplayDevices names it: programs look for the device with it, and find the version of the driver there.
+static std::u16string pci_id() {
+    u32 vendor = 0, device = 0;
+    adapter_ids(true, vendor, device);
+    char b[96];
+    std::snprintf(b, sizeof b, "PCI\\VEN_%04X&DEV_%04X&SUBSYS_00000000&REV_00", vendor, device);
+    return widen(b);
+}
 std::pair<std::u16string, std::u16string> shown_adapter() {
     const bool gpu = have_gpu();
-    return {adapter_name(gpu), gpu ? u"POCKETNT" : u"BASICRENDER"};
+    return {adapter_name(gpu), gpu ? pci_id() : std::u16string(u"BASICRENDER")};
 }
 std::mutex g_mu;
 std::condition_variable g_work_done;
@@ -216,7 +229,7 @@ NTSYS(NtGdiDdDDIOpenAdapterFromHdc) {
 NTSYS(NtGdiDdDDIOpenAdapterFromDeviceName) {
     u64 p = c.arg(0);
     if (!p) return st::INVALID_PARAMETER;
-    const u64 name_ptr = g_wow ? *gp<u32>(p) : *gp<u64>(p);
+    const u64 name_ptr = *gp<u64>(p);  // a 32-bit program's, too: wow64win.dll made it one of 64 bits
     if (!name_ptr) return st::INVALID_PARAMETER;
     std::u16string name;
     for (u32 i = 0; i < 260; ++i) {
@@ -225,10 +238,9 @@ NTSYS(NtGdiDdDDIOpenAdapterFromDeviceName) {
         name.push_back(ch);
     }
     const bool gpu = have_gpu() && upcase(name).find(u"BASICRENDER") == std::u16string::npos;
-    const u64 out_off = g_wow ? 4 : 8;
-    *gp<u32>(p + out_off) = gpu ? kGpu : kAdapter;
-    gp<u32>(p + out_off + 4)[0] = gpu ? kGpuLuidLow : kLuidLow;
-    gp<u32>(p + out_off + 4)[1] = kLuidHigh;
+    *gp<u32>(p + 8) = gpu ? kGpu : kAdapter;
+    gp<u32>(p + 12)[0] = gpu ? kGpuLuidLow : kLuidLow;
+    gp<u32>(p + 12)[1] = kLuidHigh;
     return st::SUCCESS;
 }
 // D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME {DeviceName[32], hAdapter@0x40 out, AdapterLuid@0x44 out, VidPnSourceId@0x4C out}
@@ -369,14 +381,7 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
             if (want == u"DRIVERVERSION") return answer(driver_version);
             if (want == u"DRIVERDATE") return answer(u"1-1-2026");
             if (want == u"MATCHINGDEVICEID") {
-                if (gpu) {
-                    u32 vid = 0, did = 0;
-                    adapter_ids(true, vid, did);
-                    char id_buf[96];
-                    std::snprintf(id_buf, sizeof id_buf, "PCI\\VEN_%04X&DEV_%04X&SUBSYS_00000000&REV_00", vid, did);
-                    return answer(widen(id_buf));
-                }
-                return answer(u"ROOT\\BASICRENDER\\0000");
+                return answer(gpu ? dxgk::shown_adapter().second : std::u16string(u"ROOT\\BASICRENDER\\0000"));
             }
             if (want == u"HARDWAREINFORMATION.BIOSSTRING") {
                 const HostGpuInfo& hw = host_gpu_info();
@@ -405,7 +410,11 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
                     if (nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\pntvk.json", rp)) && rp.exists)
                         return answer_multi(u"C:\\Windows\\System32\\pntvk.json");
                 }
-                // VulkanDriverNameWow is intentionally omitted until 32-bit x86 pntvk32.dll is stable.
+                if (want == u"VULKANDRIVERNAMEWOW") {
+                    ResolvedPath rp;
+                    if (nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\SysWOW64\\pntvk.json", rp)) && rp.exists)
+                        return answer_multi(u"C:\\Windows\\SysWOW64\\pntvk.json");
+                }
             }
         }
         *gp<u32>(data + 0x218) = 0;
@@ -599,6 +608,7 @@ NTSYS(NtGdiDdDDIGetDisplayModeList) {
     std::vector<Mode> all;
     for (const ScreenMode& m : screen_modes()) {
         auto add = [&](u32 format) { all.push_back(mode_of(m.w, m.h, format)); };
+        if (m.bits == 8) continue;  // is DirectDraw's
         if (m.bits == 16) add(23 /*R5G6B5*/);
         else add(21 /*A8R8G8B8*/), add(32 /*A8B8G8R8*/);
     }
@@ -659,13 +669,18 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
         return st::SUCCESS;
     case 4:  // GET_ADAPTER_NAME
         if (size < 0x114) return st::INVALID_PARAMETER;
-        put(p + 0x14, gpu ? u"\\\\?\\ROOT#PocketNT#0000" : u"\\\\?\\ROOT#BasicRender#0000");
+        {
+            std::u16string id = dxgk::shown_adapter().second;
+            std::replace(id.begin(), id.end(), u'\\', u'#');
+            put(p + 0x14, gpu ? (u"\\\\?\\" + id + u"#0000").c_str() : u"\\\\?\\ROOT#BasicRender#0000");
+        }
         return st::SUCCESS;
     case 9:  // GET_ADVANCED_COLOR_INFO {flags, encoding: RGB, bits a channel}
         if (size < 0x20) return st::INVALID_PARAMETER;
         gp<u32>(p + 0x14)[0] = gp<u32>(p + 0x14)[1] = 0;
         gp<u32>(p + 0x14)[2] = 8;
         return st::SUCCESS;
+    case -2:   // to Direct3D 9, which gives the card's name and numbers to programs from it
     case -21:  // to DXGI: the adapter, first as the one that shows, then as the one that draws
         if (size < 0x808) return st::INVALID_PARAMETER;
         std::memset(gp<void>(p + 0x14), 0, size - 0x14);
@@ -870,9 +885,11 @@ std::vector<Entry> shared_objects(u64 handle, NTSTATUS& s) {
 }  // namespace dxgk
 
 // NtUserHwndQueryRedirectionInfo(hwnd, type, out, size): DXGI, about to show a frame, asks what DWM
-// keeps of the window, and then whether there is a DWM at all.
+// keeps of the window, and then whether there is a DWM at all. Direct3D 8 with the screen for itself goes on only if there is
+// one: that this window has no surface there, and that its frames are shown without one, is what ERROR_INVALID_FUNCTION says.
 NTSYS(NtUserHwndQueryRedirectionInfo) {
-    show_composition(false);
+    if (g_has_screen) set_last_error(c, 1);
+    else show_composition(false);
     return 0;
 }
 
@@ -881,22 +898,23 @@ static timespec timespec_of(u64 clock) { return {time_t(clock / 1'000'000'000), 
 // Lets a program draw that many more frames. A frame that is to be seen for some pictures of the display keeps its place that
 // long, and the program waits for one when it has none left. Its frame is on the screen already, and one that comes late
 // takes nothing from the next: programs that are a little slower than the display are not held back to half its pace.
-// Returns until when the frame is to be seen.
-static u64 give_back(std::vector<std::shared_ptr<Semaphore>> places, u64 chain, u32 pictures) {
-    auto let_go = [](const std::vector<std::shared_ptr<Semaphore>>& all) {
+// Returns until when the frame is to be seen. An event is set then, for a program that waits for it if it wants to.
+static u64 give_back(std::vector<std::shared_ptr<pn::Object>> places, u64 chain, u32 pictures) {
+    auto let_go = [](const std::vector<std::shared_ptr<pn::Object>>& all) {
         std::lock_guard lk(wait_mutex());
-        for (auto& s : all) s->add(1, nullptr);
+        for (auto& o : all) o->type == pn::ObjType::Event ? static_cast<Event*>(o.get())->set(true) : void(static_cast<Semaphore*>(o.get())->add(1, nullptr));
     };
     if (!pictures) return let_go(places), 0;
     static auto& mu = *new std::mutex;  // never destroyed: the thread goes on
     static auto& cv = *new std::condition_variable;
-    static auto& kept = *new std::multimap<u64, std::vector<std::shared_ptr<Semaphore>>>;  // until when
+    static auto& kept = *new std::multimap<u64, std::vector<std::shared_ptr<pn::Object>>>;  // until when
     static auto& last = *new std::map<u64, u64>;  // when each swap chain's newest frame has been seen
     static bool there = false;
     std::lock_guard lk(mu);
     const u64 now = display_clock();
     if (last.size() > 32) std::erase_if(last, [&](auto& l) { return l.second < now; });
     u64& until = last[chain];
+    if (!places.empty() && places[0]->type == pn::ObjType::Event && until > now) return until;  // it will be set, and nobody waits for it now
     until = std::max(now, until + pictures * picture_time());
     const u64 seen = until;
     if (places.empty()) return seen;
@@ -938,7 +956,7 @@ static void sleep_until(u64 clock) {
 constexpr u32 kFrames = 3, kMostFrames = 16;  // under way: as a device has it from the start, and at the most
 static u64 frame_done(u64 p) {
     NTSTATUS s;
-    std::vector<std::shared_ptr<Semaphore>> places;
+    std::vector<std::shared_ptr<pn::Object>> places;
     if (u64 h = *gp<u64>(p + 0x1F8))
         if (auto o = ref_as<Shared>(h, pn::ObjType::Graphics, s))
             for (auto& f : o->objects)
@@ -997,7 +1015,7 @@ static std::shared_ptr<Frame> new_frame(size_t pixels, u64 surface, Stamp& has) 
 }
 
 // Frames of more or less than 8 bits a colour become 8-bit ones: R10G10B10A2, R16G16B16A16_FLOAT, which has linear light, and
-// B5G6R5, which older games draw.
+// B5G6R5, which older games draw. P8, of still older ones, has its colours in the palette that DirectDraw has realized.
 static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u32>& out) {
     out.resize(size_t(a.width) * a.height);
     static const auto& curve = *[] {  // of sRGB, for 0..1 in 4096 steps
@@ -1008,9 +1026,14 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
         }
         return t;
     }();
+    std::array<u32, 256> colors;
+    if (a.format == 113) colors = screen_palette();
     for (u32 y = 0; y < a.height; ++y) {
         u32* to = out.data() + size_t(y) * a.width;
-        if (a.format == 85) {
+        if (a.format == 113) {
+            const u8* in = gp<u8>(memory + u64(y) * a.pitch);
+            for (u32 x = 0; x < a.width; ++x) to[x] = colors[in[x]];
+        } else if (a.format == 85) {
             const u16* in = gp<u16>(memory + u64(y) * a.pitch);
             for (u32 x = 0; x < a.width; ++x) {
                 const u32 v = in[x], r = v >> 11, g = v >> 5 & 0x3F, b = v & 0x1F;
@@ -1092,6 +1115,34 @@ std::condition_variable g_coming_cv;
 std::deque<Coming> g_coming;
 std::atomic<bool> g_any_coming{false};  // for frames_shown, which most often has nothing to wait for
 std::atomic<u64> g_last_shown{0};       // when the last one got into its window, by display_clock
+// The last frame that went to the display directly (DirectPresentCmd), while the window's own pixels do not have it. They get it when
+// something is to be seen over the window, when somebody reads it, or when no other frame follows for a while.
+struct Uncopied {
+    ::gpu::DirectFrame frame{};
+    u64 hwnd = 0, since = 0;
+    u32 seq = 0;
+    std::function<void()> put;  // from the memory into the window
+};
+Uncopied g_uncopied;  // with g_coming_mu
+bool wanted(u64 hwnd) {
+    auto& d = display();
+    return d.direct_blocked.load(std::memory_order_acquire) == hwnd || now_ms() - d.direct_watched.load(std::memory_order_acquire) < 2000;
+}
+void copy_direct() {
+    Uncopied u;
+    {
+        std::lock_guard lk(g_coming_mu);
+        std::swap(u, g_uncopied);
+    }
+    if (!u.hwnd) return;
+    const bool read = gpu_direct_read(u.frame);
+    UserGuard lock;
+    auto& f = display().direct_flip;
+    if (read && !(f.hwnd == u.hwnd && f.ended == u.seq)) u.put();  // unless a later frame is there
+    if (f.hwnd == u.hwnd) f.copied = u.seq;
+    display().ev.notify_all();
+}
+
 void show_later(u32 serial, u64 hwnd, std::function<void()> show) {
     std::lock_guard lk(g_coming_mu);
     g_coming.push_back({serial, hwnd, std::move(show)});
@@ -1102,7 +1153,18 @@ void show_later(u32 serial, u64 hwnd, std::function<void()> show) {
     std::thread([] {
         std::unique_lock lk(g_coming_mu);
         for (;;) {
-            g_coming_cv.wait(lk, [] { return !g_coming.empty(); });
+            while (g_coming.empty()) {
+                if (!g_uncopied.hwnd) {
+                    g_coming_cv.wait(lk);
+                    continue;
+                }
+                const timespec soon = timespec_of(display_clock() + 8000000);
+                pthread_cond_timedwait_monotonic_np(g_coming_cv.native_handle(), g_coming_mu.native_handle(), &soon);
+                if (!g_coming.empty() || (!wanted(g_uncopied.hwnd) && now_ms() - g_uncopied.since < 100)) continue;
+                lk.unlock();
+                copy_direct();
+                lk.lock();
+            }
             auto& f = g_coming.front();  // stays there until it is shown: that is what frames_shown waits for
             lk.unlock();
             gpu_wait(f.serial);
@@ -1131,6 +1193,25 @@ u32 frames_shown(u32 limit) {
 // before it. Such a service has a DC among its arguments, those of user32 that draw may have a window instead: the frame's window,
 // one inside it, or one around it that draws over its children. Other windows are drawn on without a wait.
 bool frame_coming(Call& c, const char* service) {
+    if (service && display().direct_flip.hwnd && (!std::strcmp(service, "NtGdiBitBlt") || !std::strcmp(service, "NtGdiStretchBlt"))) {
+        // From the screen, or from a window of another program: its frame may be with the display only.
+        const auto from = gdi_get_as<Dc>(c.arg(5), GDI_DC);
+        bool reads = from && from->surface && from->surface->external;
+        if (Window* const w = reads && from->hwnd ? window(from->hwnd) : nullptr; w && w != desktop()) {
+            Window* shown = window(display().direct_flip.hwnd);
+            while (shown && shown != w) shown = shown->parent();
+            reads = shown;
+        }
+        if (reads) {
+            auto& f = display().direct_flip;
+            display().direct_watched = now_ms();
+            for (int i = 0; i < 50 && f.copied != f.seq && process_alive(f.pid); ++i) {
+                user_unlock();
+                ::usleep(4000);
+                user_lock();
+            }
+        }
+    }
     if (!g_any_coming || !service) return false;
     static const char* const draw[] = {"NtUserBeginPaint", "NtUserDrawIconEx", "NtUserFillWindow", "NtUserScrollDC", "NtUserScrollWindowEx"};
     const bool gdi = !std::strncmp(service, "NtGdi", 5);
@@ -1176,7 +1257,7 @@ NTSYS(NtGdiDdDDIPresent) {
     auto& a = src->what;
     // DXGI formats: B8G8R8A8, B8G8R8X8 and R8G8B8A8, each with their sRGB and typeless kin.
     bool bgra = (a.format >= 87 && a.format <= 88) || (a.format >= 90 && a.format <= 93), rgba = a.format >= 27 && a.format <= 29;
-    const bool other_bits = a.format == 10 || (a.format >= 23 && a.format <= 24) || a.format == 85;
+    const bool other_bits = a.format == 10 || (a.format >= 23 && a.format <= 24) || a.format == 85 || a.format == 113;
     if (!bgra && !rgba && !other_bits) {
         PN_INFO("[dxgk] a frame of format %u is not supported", a.format);
         return st::NOT_SUPPORTED;
@@ -1195,8 +1276,12 @@ NTSYS(NtGdiDdDDIPresent) {
     // reads when it commits, formats that are converted, and any frame while an earlier one is under way. Only a frame in
     // memory that the driver gave is the GPU's: one in the kernel's own is WARP's and is ready, whatever the GPU still draws.
     const bool gpu = !src->owned;
+    const bool has_win = whole || *gp<u64>(p + 8) != 0;
     const u32 serial = gpu_submitted();
-    const bool later = gpu && !(flags & 1) && (whole || *gp<u64>(p + 8)) && !other_bits && !gpu_done(serial);
+    ::gpu::DirectFrame direct{};
+    const bool was_direct = gpu && gpu_direct_take_frame(src->memory, a.size, a.mips, direct);
+    const bool later = gpu && has_win && !other_bits && (was_direct || (!(flags & 1) && !gpu_done(serial)));
+    if (was_direct && !later) gpu_direct_read(direct);  // for another way to present than the one before
     if (gpu && !later) frames_shown(), gpu_wait(serial);
     std::vector<u32> made;
     if (other_bits) to_8_bits(a, src->memory, made);
@@ -1205,7 +1290,27 @@ NTSYS(NtGdiDdDDIPresent) {
     Window* w = whole ? whole_screen_window() : window(*gp<u64>(p + 8));
     if (!w && !whole) return st::INVALID_PARAMETER;
     auto done = [&] {
-        const u64 until = flags & 1 ? 0 : frame_done(p);
+        u64 until = flags & 1 ? 0 : frame_done(p);
+        if (g_has_screen && *gp<u64>(p + 8) && (flags & 0x10001) == 0x10001) {
+            const u64 hwnd = *gp<u64>(p + 8);
+            // Two that leave the pace to DWM when they have the screen for themselves. Direct3D 9, which numbers its frames, waits up to
+            // 30 ms for this event, unless the program wants no pace. Direct3D 8 has none, whatever the program asks for: old games
+            // would run many times too fast.
+            if (!(flags & 0x1000)) {
+                until = give_back({}, hwnd, 1) - picture_time();
+            } else {
+                char16_t name[80] = u"\\Sessions\\1\\BaseNamedObjects\\DwmDxBltEvent_";
+                size_t n = std::char_traits<char16_t>::length(name);
+                char digits[20];
+                for (int i = 0, k = snprintf(digits, sizeof digits, "%x", u32(hwnd)); i < k; ++i) name[n++] = char16_t(digits[i]);
+                std::shared_ptr<pn::Object> event;
+                {
+                    ke::Guard g;
+                    if (ke::Cell* cell = ke::find_name(std::u16string(name, n))) event = ke::proxy(cell);
+                }
+                if (event && event->type == pn::ObjType::Event) give_back({event}, hwnd, 1);
+            }
+        }
         lock.reset();
         sleep_until(until);
         return st::SUCCESS;
@@ -1227,6 +1332,16 @@ NTSYS(NtGdiDdDDIPresent) {
         if (!part.empty()) from = part;
         if (*gp<float>(p + 0x1F0) > 0 && cx > 0 && cy > 0) beside = to, to = Rect{0, 0, cx, cy};
     }
+    const bool direct_ok = gpu && has_win && !other_bits && beside.empty() &&
+                           gpu_direct_supported() && !w->layered && !w->overlays && w->visible() &&
+                           !wanted(w->hwnd) && gpu_direct_turn(w->hwnd) &&
+                           to.left == 0 && to.top == 0 &&
+                           to.width() == w->client().width() && to.height() == w->client().height() &&
+                           from.left == 0 && from.top == 0 &&
+                           from.width() == static_cast<i32>(a.width) && from.height() == static_cast<i32>(a.height);
+    if (direct_ok) gpu_direct_ensure(a.width, a.height, w->hwnd);
+    else if (gpu) gpu_direct_disable(a.width, a.height, w->hwnd);
+
     auto b = std::make_shared<Bitmap>();
     b->width = static_cast<i32>(a.width);
     b->height = static_cast<i32>(a.height);
@@ -1236,7 +1351,7 @@ NTSYS(NtGdiDdDDIPresent) {
     if (beside.right > to.right || beside.bottom > to.bottom)
         for (u32 i = 0; i < 3; ++i) color = color << 8 | static_cast<u32>(std::clamp(gp<float>(p + 0x1E4)[i], 0.0f, 1.0f) * 255 + 0.5f);
     // By value: a frame that comes later is shown after this call has returned. src keeps its memory until then.
-    auto show = [src, b, hwnd = w->hwnd, to, from, beside, color, rgba] {
+    auto show = [src, b, hwnd = w->hwnd, to, from, beside, color, rgba = rgba || was_direct] {
         UserGuard lock;
         Window* w = window(hwnd);
         if (!w) return;  // closed meanwhile
@@ -1250,8 +1365,36 @@ NTSYS(NtGdiDdDDIPresent) {
         }
         release_dc(h);
     };
-    if (later) show_later(serial, w->hwnd, std::move(show));
-    else if (!gpu || !gpu_lost()) show();  // or the GPU's frame is not whole
+    if (was_direct) {
+        show_later(direct.serial, w->hwnd, [direct, direct_ok, hwnd = w->hwnd, show = std::move(show)] {
+            u32 seq;
+            {
+                UserGuard lock;
+                Window* w = window(hwnd);
+                if (!w) return;
+                auto& f = display().direct_flip;
+                f.swap_id = direct.swap_id, f.slot = direct.slot, f.pid = current_pid(), f.hwnd = hwnd, f.at = now_ms();
+                f.rect = w->view_w ? Rect{0, 0, w->view_w, w->view_h} : w->client();
+                seq = f.seq.fetch_add(1, std::memory_order_release) + 1;
+            }
+            {
+                std::lock_guard lk(g_coming_mu);
+                g_uncopied = {direct, hwnd, now_ms(), seq, show};
+            }
+            if (!direct_ok || wanted(hwnd)) copy_direct();
+            else display().ev.notify_all();
+        });
+        return done();
+    }
+    auto usual = [hwnd = w->hwnd, show = std::move(show)] {
+        show();
+        UserGuard lock;
+        if (auto& f = display().direct_flip; f.hwnd == hwnd) f.copied = f.ended = f.seq.load();
+        std::lock_guard lk(g_coming_mu);
+        if (g_uncopied.hwnd == hwnd) g_uncopied = {};
+    };
+    if (later) show_later(serial, w->hwnd, std::move(usual));
+    else if (!gpu || !gpu_lost()) usual();  // or the GPU's frame is not whole
     return done();
 }
 
@@ -1283,7 +1426,8 @@ NTSYS(NtGdiDdDDICreateDCFromMemory) {
     u64 p = c.arg(0);
     if (!p || !*gp<u64>(p)) return st::INVALID_PARAMETER;
     u32 format = *gp<u32>(p + 8);
-    if (format != 21 && format != 22) {  // A8R8G8B8, X8R8G8B8
+    const bool deep = format == 21 || format == 22;  // A8R8G8B8, X8R8G8B8; the others are R5G6B5, X1R5G5B5 and A1R5G5B5
+    if (!deep && (format < 23 || format > 25)) {
         PN_INFO("[dxgk] a DC on format %u is not supported", format);
         return st::INVALID_PARAMETER;
     }
@@ -1292,7 +1436,14 @@ NTSYS(NtGdiDdDDICreateDCFromMemory) {
     b->height = gp<i32>(p + 0xC)[1];
     b->dib_bits = *gp<u64>(p);
     b->dib_stride = gp<u32>(p + 0xC)[2];
-    if (b->width <= 0 || b->height <= 0 || b->dib_stride < u32(b->width) * 4) return st::INVALID_PARAMETER;
+    if (b->width <= 0 || b->height <= 0 || b->dib_stride / (deep ? 4 : 2) < u32(b->width)) return st::INVALID_PARAMETER;
+    if (!deep) {
+        b->bpp = 16;
+        if (format == 23) b->masks[0] = 0xF800, b->masks[1] = 0x7E0;
+        b->keeps = format == 25;
+        b->shadow = true;
+        b->pixels = Pixels(size_t(b->width) * b->height);
+    }
     *gp<u64>(p + 0x30) = gdi_insert(b);
     *gp<u64>(p + 0x28) = new_dc(b, true)->handle;
     return st::SUCCESS;

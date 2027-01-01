@@ -77,13 +77,14 @@ static void set_up_folders() {
     if (t) CloseHandle(t);
 }
 
-// run PATH: opens a file that came from Android, as a double click would.
-static int run(const wchar_t *path) {
+// run PATH [PARAMETERS]: opens a file or starts a program from Android.
+static int run(const wchar_t *path, const wchar_t *parameters = nullptr) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof info;
     info.fMask = SEE_MASK_NOASYNC;
     info.lpFile = path;
+    info.lpParameters = parameters;
     std::wstring folder(path);
     folder.resize(std::min(folder.rfind(L'\\') + 1, folder.size()));
     info.lpDirectory = folder.c_str();
@@ -351,7 +352,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR line, int) {
     wchar_t **args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (args && count == 4 && !wcscmp(args[1], L"android")) return ui::to_android(args[2], args[3]) ? 0 : 1;  // open|share PATH
     if (args && count == 3 && !wcscmp(args[1], L"pin")) return programs::pin(args[2]);
-    if (args && count == 3 && !wcscmp(args[1], L"run")) return run(args[2]);
+    if (args && (count == 3 || count == 4) && !wcscmp(args[1], L"run")) return run(args[2], count == 4 ? args[3] : nullptr);
     if (args && count == 3 && !wcscmp(args[1], L"start")) return start(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"user")) return as_user(args[2]);
     if (args && count == 3 && !wcscmp(args[1], L"show")) return show(args[2]);

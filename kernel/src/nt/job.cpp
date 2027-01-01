@@ -2,6 +2,7 @@
 // when asked or when the last handle goes, tells a completion port who comes and goes, and keeps
 // the other limits for whoever asks; memory and time are Android's to limit.
 #include <linux/futex.h>
+#include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 

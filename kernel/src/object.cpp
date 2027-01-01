@@ -30,15 +30,22 @@ std::condition_variable& wait_cv() {
 
 static std::vector<ObjectWakeup*> g_wakeups;  // guarded by wait_mutex()
 
+static void count_waits(const std::vector<std::shared_ptr<Object>>* objects, u32 by) {
+    if (objects)
+        for (auto& o : *objects) o->waits += by;
+}
+
 ObjectWakeup::ObjectWakeup(std::atomic<u32>* s, const std::vector<std::shared_ptr<Object>>* objs, Thread* a)
     : seq(s), objects(objs), alert(a) {
     std::lock_guard lk(wait_mutex());
     g_wakeups.push_back(this);
+    count_waits(objects, 1);
 }
 
 ObjectWakeup::~ObjectWakeup() {
     std::lock_guard lk(wait_mutex());
     std::erase(g_wakeups, this);
+    count_waits(objects, ~0u);
 }
 
 std::condition_variable& async_cv() {
@@ -46,13 +53,14 @@ std::condition_variable& async_cv() {
     return cv;
 }
 
-static Waiter* g_waiters = nullptr;  // guarded by wait_mutex(); the newest first
+static Waiter *g_waiters = nullptr, *g_oldest = nullptr;  // guarded by wait_mutex(); the newest first
 
 void Waiter::leave() {
     if (!listed) return;
     listed = false;
     (prev ? prev->next : g_waiters) = next;
-    if (next) next->prev = prev;
+    (next ? next->prev : g_oldest) = prev;
+    count_waits(objects, ~0u);
 }
 
 void Waiter::wait(std::unique_lock<std::mutex>& lk, const std::chrono::steady_clock::time_point* deadline) {
@@ -60,8 +68,9 @@ void Waiter::wait(std::unique_lock<std::mutex>& lk, const std::chrono::steady_cl
         listed = true;
         prev = nullptr;
         next = g_waiters;
-        if (next) next->prev = this;
+        (next ? next->prev : g_oldest) = this;
         g_waiters = this;
+        count_waits(objects, 1);
     }
     woken = false;
     if (deadline) cv.wait_until(lk, *deadline);
@@ -132,29 +141,27 @@ bool take_signaled(const std::vector<std::shared_ptr<Object>>& objects, bool all
 }
 
 void wake_object(Object& o) {
-    Waiter* oldest = g_waiters;
-    while (oldest && oldest->next) oldest = oldest->next;
-    for (Waiter* w = oldest; w; w = w->prev) {
-        if (!w->objects || w->taken) continue;
-        for (auto& x : *w->objects)
-            if (x.get() == &o || (o.cell && x->cell == o.cell)) {
-                if (!w->takes) wake(*w);
-                else if ((w->taken = take_signaled(*w->objects, w->all, w->thread, w->result))) wake(*w);
-                break;
-            }
-    }
-    if (o.watched || o.cell) async_cv().notify_all();
+    // Most signals are for nobody. Another object may stand for the same one of another process: then it is not known.
+    u32 left = o.cell ? ~0u : o.waits;
+    auto among = [&](auto& objects) {
+        return std::any_of(objects.begin(), objects.end(), [&](auto& x) { return x.get() == &o || (o.cell && x->cell == o.cell); });
+    };
     for (ObjectWakeup* w : g_wakeups) {
         if (!w->objects) {
             if (!w->alert) bump_one(*w);
-            continue;
+        } else if (left && among(*w->objects)) {
+            --left;
+            bump_one(*w);
         }
-        for (auto& x : *w->objects)
-            if (x.get() == &o || (o.cell && x->cell == o.cell)) {
-                bump_one(*w);
-                break;
-            }
     }
+    // The only one is mostly a thread with much to do, which has not waited for long.
+    const bool one = left == 1;
+    for (Waiter* w = one ? g_waiters : g_oldest; w && left; w = one ? w->next : w->prev) {
+        if (!w->objects || w->taken || !among(*w->objects)) continue;
+        --left;
+        if (!w->takes || (w->taken = take_signaled(*w->objects, w->all, w->thread, w->result))) wake(*w);
+    }
+    if (o.watched || o.cell) async_cv().notify_all();
 }
 
 void wake_port(Object& port) {

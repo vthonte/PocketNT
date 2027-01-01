@@ -1,0 +1,7 @@
+msvcrt.dll: Windows' own, error 0
+setupapi.dll: Windows' own, error 0
+win32u.dll: Windows' own, error 0
+version.dll: none, error 193
+winmm.dll: beside the program, error 0
+cfgmgr32.dll: Windows' own, error 0
+[exit 0]

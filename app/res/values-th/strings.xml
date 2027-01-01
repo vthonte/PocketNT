@@ -124,6 +124,7 @@
     <string name="display_restart_about">สเกลการแสดงผลใหม่จะมีผลเมื่อรีสตาร์ท Windows</string>
     <string name="bar_mouse">เมาส์</string>
     <string name="bar_capture">ใช้เมาส์และแทร็กแพดกับ Windows เท่านั้น</string>
+    <string name="bar_keys">ใช้แป้นพิมพ์จริงกับ Windows เท่านั้น</string>
     <string name="capture_on">ตอนนี้ท่าทางสามนิ้วและสี่นิ้วบนแทร็กแพด รวมถึงขอบหน้าจอ ใช้กับ Windows แล้ว แตะหน้าจอหรือปุ่มเมนูบนแถบงานเพื่อให้ตัวชี้กลับมาใช้กับ Android ได้</string>
     <string name="capture_off">เมาส์กลับมาใช้ร่วมกับ Android แล้ว</string>
     <string name="bar_own_window">เปิดในหน้าต่างแยก</string>

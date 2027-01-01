@@ -26,6 +26,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "../file.hpp"
@@ -127,8 +128,16 @@ struct PipeNames {
         u16 length;
         u16 top;  // one more than the highest number that an instance has had
         char16_t text[256];
+        u16 secured;  // bytes of its security descriptor; 0: none was given
+        u8 security[1022];
         std::u16string str() const { return std::u16string(text, length); }
     } names[512];
+    static void put_security(Name& n, const std::string& sd) {
+        const bool fits = sd.size() <= sizeof n.security;
+        if (!fits) PN_INFO("[pipe] the security descriptor of %s is not kept (%zu bytes)", narrow(n.str()).c_str(), sd.size());
+        n.secured = fits ? static_cast<u16>(sd.size()) : 0;
+        std::memcpy(n.security, sd.data(), n.secured);
+    }
 
     u32 find(const std::u16string& name) const {  // count if it is not there
         const std::u16string up = folded(name);
@@ -156,7 +165,7 @@ u32 numbers(const std::u16string& name) {
     return top;
 }
 
-void remember_name(const std::u16string& name, u32 number) {
+void remember_name(const std::u16string& name, u32 number, const std::string& security = {}) {
     if (name.empty() || name.size() > 256) return;
     PipeNames& all = win32k::shared_state<PipeNames>(win32k::SLOT_PIPES);
     all.lock.lock();
@@ -178,6 +187,7 @@ void remember_name(const std::u16string& name, u32 number) {
         std::memcpy(all.names[at].text, name.data(), name.size() * 2);
         all.names[at].length = static_cast<u16>(name.size());
         all.names[at].top = static_cast<u16>(number + 1);
+        PipeNames::put_security(all.names[at], security);
         all.count = std::max(all.count, at + 1);
     }
     all.lock.unlock();
@@ -692,7 +702,8 @@ NTSYS(NtCreateNamedPipeFile) {
             inst->state = PipeState::Disconnected;
         }
         if (fd < 0) return st::INSUFFICIENT_RESOURCES;
-        remember_name(name, number);
+        const u64 given = c.arg(2) ? gp<ObjectAttributes>(c.arg(2))->SecurityDescriptor : 0;
+        remember_name(name, number, given ? new_security(given) : std::string());
         pipe_writes();  // made here, before anybody needs it under a lock
     }
     auto f = pipe_file(fd, name, c.arg32(6), messages);
@@ -746,6 +757,33 @@ NTSTATUS pipe_write(Call& c, const std::shared_ptr<File>& f, u64 buf, u32 len) {
         if (ok) here.reset();
         return ok;
     });
+}
+
+static PipeNames::Name* named(PipeNames& all, const File& f) {
+    const std::u16string name = pipe_name(f);
+    if (f.dev != Device::Pipe || name.size() < 2) return nullptr;
+    const u32 at = all.find(name.substr(1));
+    return at < all.count ? &all.names[at] : nullptr;
+}
+
+std::string pipe_security(const File& f) {
+    if (f.dev != Device::Pipe) return {};
+    PipeNames& all = win32k::shared_state<PipeNames>(win32k::SLOT_PIPES);
+    all.lock.lock();
+    const PipeNames::Name* n = named(all, f);
+    std::string sd = n ? std::string(reinterpret_cast<const char*>(n->security), n->secured) : std::string();
+    all.lock.unlock();
+    return sd;
+}
+
+bool set_pipe_security(const File& f, const std::string& descriptor) {
+    if (f.dev != Device::Pipe) return false;
+    PipeNames& all = win32k::shared_state<PipeNames>(win32k::SLOT_PIPES);
+    all.lock.lock();
+    PipeNames::Name* n = named(all, f);
+    if (n) PipeNames::put_security(*n, descriptor);
+    all.lock.unlock();
+    return n;
 }
 
 std::u16string pipe_name(const File& f) {
@@ -892,9 +930,11 @@ NTSTATUS wait_for_instance(u64 in, u32 in_len) {
             if (!address_taken(address)) continue;
             any = true;
             // Not one with somebody at the door already; there is no asking, so the client tries.
-            int s = bound_socket(SOCK_STREAM, address + "+");
-            if (s < 0 && errno == EADDRINUSE) return st::SUCCESS;
-            if (s >= 0) ::close(s);
+            for (int type : {SOCK_STREAM, SOCK_SEQPACKET}) {  // a pipe of messages listens under a name of its own
+                int s = bound_socket(type, address + "+");
+                if (s < 0 && errno == EADDRINUSE) return st::SUCCESS;
+                if (s >= 0) ::close(s);
+            }
         }
         if (!any) return st::OBJECT_NAME_NOT_FOUND;
         auto passed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count() / 100;

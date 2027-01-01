@@ -225,6 +225,7 @@
     <string name="display_no_gpu">Direct3D lo dibuja el procesador, sin la GPU del móvil</string>
     <string name="bar_mouse">Ratón</string>
     <string name="bar_capture">Ratón y panel táctil solo para Windows</string>
+    <string name="bar_keys">Teclado físico solo para Windows</string>
     <string name="capture_on">Los gestos con tres y cuatro dedos en el panel táctil y los bordes de la pantalla ahora son para Windows. Toca la pantalla o el botón de menú de la barra de tareas para recuperar el puntero.</string>
     <string name="capture_off">El ratón vuelve a compartirse con Android.</string>
     <string name="pointer_size">Tamaño del puntero: %1$d %%</string>

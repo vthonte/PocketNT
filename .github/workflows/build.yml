@@ -240,6 +240,11 @@ jobs:
         run: |
           sudo prlimit --pid $$ --nice=40
           X86=1 GPU=llvmpipe ./scripts/test_local.sh
+      - name: 32-bit, as on a processor without fsgsbase
+        if: ${{ !cancelled() && matrix.cpu == 'x64' }}
+        run: |
+          sudo prlimit --pid $$ --nice=40
+          X86=1 OLD_CPU=1 GPU=llvmpipe ./scripts/test_local.sh
       - name: As on an ARMv8.0 processor
         if: ${{ !cancelled() && matrix.cpu == 'arm64' }}
         run: |

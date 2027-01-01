@@ -482,6 +482,9 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
         *gp<u64>(area + 0x10) = stack;
         *gp<u64>(area + 0x18) = area + 0x1000;
         *gp<u64>(area + 0x20) = area + 0x2000;
+        // The x64 context's MxCsr, and FltSave's ControlWord and MxCsr: what a thread starts with, no exception of floating point wanted.
+        // On processors with AFP the translator takes it from here. With 0, a logarithm of 0 ended games (#1144, #1165).
+        *gp<u32>(area + 0x1034) = *gp<u32>(area + 0x1118) = 0x1F80, *gp<u16>(area + 0x1100) = 0x27F;
         *gp<u64>(t + kTebChpeV2CpuAreaInfo) = area;
     }
     return st::SUCCESS;
@@ -762,6 +765,7 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
         proc.image_ino = static_cast<u64>(sb.st_ino);
     }
     prepare_accounts(proc.image_path);
+    set_token_package(*process_token(), proc.image_path);
 
     // PEB.
     u64 p = proc.peb ? proc.peb : alloc_guest(g_wow ? 0x2000 : 0x1000);

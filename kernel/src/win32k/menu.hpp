@@ -44,6 +44,8 @@ bool wants_dark_menus(Call& c);  // whether the calling program is to have them 
 std::u16string item_label(const MenuItem& x, int* mark = nullptr);
 char16_t item_mnemonic(const MenuItem& x);  // upper case, or 0
 // Lays out the bar's items; relative to the window.
+// The ground of a menu in the brush that the program gave it, if it did, and what is seen on it; otherwise nothing is painted.
+bool menu_ground(Painter& p, const Menu& m, const Rect& r, u32& ink, u32& gray, u32& hot);
 void menu_bar_layout(Window* w, Menu* m, i32 left, i32 top, i32 right);
 Rect menu_bar_rect(Window* w);  // screen coordinates
 

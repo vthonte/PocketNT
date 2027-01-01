@@ -1,0 +1,19 @@
+play
+  size: 0, a name
+  name: 0, of that size
+  the endpoint: 00000000, of this kind
+  room for less: 21
+  no room: 11
+  the mapper: 0, 2
+  one that is not there: 2
+record
+  size: 0, a name
+  name: 0, of that size
+  the endpoint: 00000000, of this kind
+  room for less: 21
+  no room: 11
+  the mapper: 0, 2
+  one that is not there: 2
+one that is open: 0, 8
+exit code 0
+[exit 0]

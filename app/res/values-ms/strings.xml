@@ -142,6 +142,7 @@
     <string name="display_restart_about">Skala paparan baharu akan berkuat kuasa selepas Windows dimulakan semula.</string>
     <string name="bar_mouse">Tetikus</string>
     <string name="bar_capture">Tetikus dan pad jejak untuk Windows sahaja</string>
+    <string name="bar_keys">Papan kekunci fizikal untuk Windows sahaja</string>
     <string name="capture_on">Gerak isyarat tiga dan empat jari pada pad jejak, serta tepi skrin, kini untuk Windows. Ketik skrin atau butang menu pada bar tugas untuk mendapatkan semula penuding.</string>
     <string name="capture_off">Tetikus kembali dikongsi dengan Android.</string>
     <string name="bar_own_window">Buka dalam tetingkap sendiri</string>

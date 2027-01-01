@@ -1,6 +1,5 @@
 #include "linux.hpp"
 
-#include <android/api-level.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -397,8 +396,13 @@ bool in_hosts(const std::string& name, u32 type, std::vector<std::string>& addre
 }  // namespace
 
 bool on_linux() {
+#ifdef __ANDROID__
+    // maybe replace it with false later?
     static const bool yes = android_get_device_api_level() <= 0;
     return yes;
+#else
+    return true;
+#endif
 }
 
 void linux_check(const std::string& root) {

@@ -142,6 +142,7 @@
     <string name="display_restart_about">Nowa skala zacznie obowiązywać po ponownym uruchomieniu Windows.</string>
     <string name="bar_mouse">Mysz</string>
     <string name="bar_capture">Mysz i touchpad tylko dla Windows</string>
+    <string name="bar_keys">Klawiatura fizyczna tylko dla Windows</string>
     <string name="capture_on">Gesty trzema i czterema palcami na touchpadzie oraz krawędzie ekranu działają teraz w Windows. Aby odzyskać wskaźnik, dotknij ekranu lub przycisku menu na pasku zadań.</string>
     <string name="capture_off">Mysz znowu działa też w Androidzie.</string>
     <string name="bar_own_window">W osobnym oknie</string>

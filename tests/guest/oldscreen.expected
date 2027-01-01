@@ -1,0 +1,9 @@
+Direct3D 8: as it should be, or not there
+Direct3D 8, flips: as it should be, or not there
+the card has a name: yes, a driver: yes, a maker: yes, a display: \\.\DISPLAY1
+Direct3D 9: 800x600, above 0000ff, below ff0000
+  at the display's pace: yes
+DirectDraw, 8 bits: 640x480, above 302010, below e0d0c0
+  another colour: 640x480, above 605040, below e0d0c0
+back at the own size
+[exit 0]

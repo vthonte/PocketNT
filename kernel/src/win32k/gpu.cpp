@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <linux/vm_sockets.h>  // needs sys/socket.h
@@ -26,6 +27,7 @@
 #include "../spawn.hpp"
 #include "../vm.hpp"
 #include "dxgk.hpp"
+#include "host.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
@@ -218,6 +220,177 @@ void gpu_wait(u32 serial) {
         Escape e{Escape::kMagic, Escape::Wait, serial, 1000, 0};
         gpu_escape(e);
     }
+}
+
+namespace {
+u64 g_direct_hwnd = 0, g_direct_failed = 0;  // the window that the images are for; a size that there were none for
+u64 g_direct_used = 0;                       // when that window last had a frame for them
+u32 g_direct_last = 0;                       // the images themselves, also while they are not to be presented to
+
+struct RawPacket {
+    std::vector<u8> data;
+    std::vector<int> fds;
+    ~RawPacket() {
+        for (int fd : fds) ::close(fd);
+    }
+};
+
+bool recv_raw_packet(int sock, RawPacket& out) {
+    out.data.resize(4096);
+    alignas(cmsghdr) char ctl[CMSG_SPACE(16 * sizeof(int))] = {};
+    iovec io{out.data.data(), out.data.size()};
+    msghdr m{};
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    m.msg_control = ctl;
+    m.msg_controllen = sizeof ctl;
+    ssize_t n;
+    do n = ::recvmsg(sock, &m, MSG_CMSG_CLOEXEC);
+    while (n < 0 && errno == EINTR);
+    if (n <= 0) return false;
+    out.data.resize(static_cast<size_t>(n));
+    for (cmsghdr* c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        const size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (size_t i = 0; i < count; ++i) {
+            int fd = -1;
+            std::memcpy(&fd, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+            if (fd >= 0) out.fds.push_back(fd);
+        }
+    }
+    return true;
+}
+
+bool send_raw_packet(int sock, const RawPacket& in) {
+    iovec io{const_cast<u8*>(in.data.data()), in.data.size()};
+    std::vector<char> ctl(in.fds.empty() ? 0 : CMSG_SPACE(in.fds.size() * sizeof(int)), 0);
+    msghdr m{};
+    m.msg_iov = &io;
+    m.msg_iovlen = 1;
+    if (!in.fds.empty()) {
+        m.msg_control = ctl.data();
+        m.msg_controllen = ctl.size();
+        cmsghdr* c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(in.fds.size() * sizeof(int));
+        std::memcpy(CMSG_DATA(c), in.fds.data(), in.fds.size() * sizeof(int));
+    }
+    ssize_t n;
+    do n = ::sendmsg(sock, &m, MSG_NOSIGNAL);
+    while (n < 0 && errno == EINTR);
+    return n == static_cast<ssize_t>(in.data.size());
+}
+}  // namespace
+
+bool gpu_direct_supported() {
+    return !remote() && g_header && !g_header->lost && g_header->direct_present != 0 &&
+           session_has(SLOT_DISPLAY) && display().direct_clients.load(std::memory_order_acquire) > 0 &&
+           display().session_socket[0] != 0;
+}
+
+bool gpu_direct_take_frame(u64 memory, u32 bytes, u32 mips, DirectFrame& f) {
+    if (!g_header || g_header->lost || !(mips & kDirectTail)) return false;
+    auto* t = reinterpret_cast<DirectFrame*>(memory + direct_tail(bytes));
+    if (!t->serial) return false;
+    f = *t;
+    t->serial = 0;
+    return f.slot < kDirectSlots;
+}
+
+bool gpu_direct_read(const DirectFrame& f) {
+    static std::mutex one;
+    std::lock_guard lk(one);
+    if (!g_header || g_header->lost) return false;
+    std::memcpy(const_cast<DirectFrame*>(&g_header->direct_read), &f, sizeof f);
+    const u32 want = g_header->direct_want + 1;
+    __atomic_store_n(&g_header->direct_want, want, __ATOMIC_SEQ_CST);
+    if (g_header->sleeping) {
+        g_header->sleeping = 0;
+        syscall(SYS_futex, &g_header->sleeping, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+    }
+    for (int i = 0; i < 10; ++i) {
+        const u32 have = __atomic_load_n(&g_header->direct_have, __ATOMIC_ACQUIRE);
+        if (have == want) return true;
+        if (g_header->lost) return false;
+        wait_word(&g_header->direct_have, have, 100);
+    }
+    return false;
+}
+
+bool gpu_direct_turn(u64 hwnd) {
+    const auto& f = display().direct_flip;
+    return !f.hwnd || f.hwnd == hwnd || now_ms() - f.at > 1000;
+}
+
+// Not for the frames of another window of the program, which only has to draw with a copy: one window keeps the images. But the
+// driver knows them by their size alone, so that another window of the same size turns them off.
+void gpu_direct_disable(u32 width, u32 height, u64 hwnd) {
+    if (!g_header) return;
+    std::lock_guard lk(g_mu);
+    if (hwnd != g_direct_hwnd && (g_header->direct_width != width || g_header->direct_height != height)) return;
+    __atomic_store_n(&g_header->direct_swap_id, 0, __ATOMIC_RELEASE);
+}
+
+u32 gpu_direct_ensure(u32 width, u32 height, u64 hwnd) {
+    if (!gpu_direct_supported() || !width || !height) return 0;
+    std::lock_guard lk(g_mu);
+    if (g_sock < 0 || !g_header || g_header->lost || g_direct_failed == (u64(width) << 32 | height)) return 0;
+    const u32 cur = __atomic_load_n(&g_header->direct_swap_id, __ATOMIC_ACQUIRE);
+    const u64 now = now_ms();
+    // Two windows that present by turns would have new images made for each frame, 8 MB and more apiece.
+    if (g_direct_last && g_direct_hwnd != hwnd && now - g_direct_used < 1000) {
+        if (g_header->direct_width == width && g_header->direct_height == height)  // the driver cannot tell them apart
+            __atomic_store_n(&g_header->direct_swap_id, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (g_direct_last && g_direct_hwnd == hwnd && g_header->direct_width == width && g_header->direct_height == height) {
+        g_direct_used = now;
+        if (cur) return cur;
+        // The ones from before, if no others were shown since and no display came that does not have them.
+        if (display().direct_next_id.load(std::memory_order_relaxed) == g_direct_last + 1) {
+            __atomic_store_n(&g_header->direct_swap_id, g_direct_last, __ATOMIC_RELEASE);
+            return g_direct_last;
+        }
+    }
+
+    u32 want_id = display().direct_next_id.fetch_add(1, std::memory_order_relaxed);
+    if (!want_id) want_id = display().direct_next_id.fetch_add(1, std::memory_order_relaxed);
+    ArenaRequest q{DirectSwap, want_id, (u64(width) << 32) | height};
+    if (::send(g_sock, &q, sizeof q, MSG_NOSIGNAL) != sizeof q) return 0;
+    u32 ack_id = 0;
+    ssize_t rn;
+    do rn = ::recv(g_sock, &ack_id, sizeof ack_id, 0);
+    while (rn < 0 && errno == EINTR);
+    if (rn != sizeof ack_id || !ack_id) return g_direct_failed = u64(width) << 32 | height, 0;  // not again for each frame
+
+    RawPacket pkts[kDirectSlots];
+    for (u32 i = 0; i < kDirectSlots; ++i)
+        if (!recv_raw_packet(g_sock, pkts[i])) return 0;
+
+    std::string sock_name = std::string(display().session_socket) + ".in";
+    int hs = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (hs < 0) return 0;
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::strncpy(a.sun_path + 1, sock_name.c_str(), sizeof a.sun_path - 2);
+    const socklen_t alen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + std::min(sock_name.size(), sizeof a.sun_path - 2));
+    if (::connect(hs, reinterpret_cast<sockaddr*>(&a), alen) != 0) {
+        ::close(hs);
+        return 0;
+    }
+    DirectSwapWire wire{ack_id, width, height, kDirectSlots, hwnd};
+    bool ok = ::send(hs, &wire, sizeof wire, MSG_NOSIGNAL) == sizeof wire;
+    for (u32 i = 0; ok && i < kDirectSlots; ++i) ok = send_raw_packet(hs, pkts[i]);
+    ::close(hs);
+    if (!ok) return 0;
+
+    g_header->direct_width = width;
+    g_header->direct_height = height;
+    g_direct_hwnd = hwnd, g_direct_used = now, g_direct_last = ack_id;
+    __atomic_store_n(&g_header->direct_swap_id, ack_id, __ATOMIC_RELEASE);
+    PN_INFO("[gpu] direct AHardwareBuffer swapchain %u: %ux%u for hwnd %llx", ack_id, width, height, (unsigned long long)hwnd);
+    return ack_id;
 }
 
 NTSTATUS gpu_escape(Escape& e) {

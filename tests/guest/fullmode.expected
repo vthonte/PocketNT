@@ -1,0 +1,12 @@
+margins: 1
+800x600: 0
+without: client at 0,0; in the work area: no
+0x0: 0
+800x600: 0
+with a caption: client at 0,0; in the work area: no
+0x0: 0
+800x600: 0
+an ordinary one: client at 258,171; in the work area: yes
+0x0: 0
+exit code 0
+[exit 0]

@@ -142,6 +142,7 @@
     <string name="display_restart_about">Magkakabisa ang bagong scale ng display kapag nag-restart ang Windows.</string>
     <string name="bar_mouse">Mouse</string>
     <string name="bar_capture">Mouse at trackpad para sa Windows lang</string>
+    <string name="bar_keys">Pisikal na keyboard para sa Windows lang</string>
     <string name="capture_on">Para sa Windows na ngayon ang mga galaw na may tatlo at apat na daliri sa trackpad, pati ang mga gilid ng screen. I-tap ang screen, o ang button ng menu sa taskbar, para maibalik ang pointer.</string>
     <string name="capture_off">Magagamit na ulit ng Android ang mouse.</string>
     <string name="bar_own_window">Buksan sa sariling window</string>

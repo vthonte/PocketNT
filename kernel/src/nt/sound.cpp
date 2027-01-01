@@ -88,14 +88,14 @@ void copy(Frame* ring, u64 at, Frame* frames, u32 n, bool into) {
     }
 }
 
-int take_stream(bool recording) {
+int take_stream(u32 mode) {
     Shared* s = shared();
     for (u32 i = 0; i < sound::kStreams; ++i) {
         Stream& t = s->streams[i];
         u32 nobody = 0;
         if (!t.pid.compare_exchange_strong(nobody, static_cast<u32>(getpid()))) continue;
         t.running = 0;
-        t.recording = recording;
+        t.recording = mode;
         t.written = t.read = 0;
         t.restart = 0;
         for (int c = 0; c < 2; ++c) t.gain[c] = std::bit_cast<u32>(1.0f), t.peak[c] = 0;
@@ -115,17 +115,18 @@ NTSTATUS sound_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 out, u32 out_len
     sound::Request r{};
     if (code != sound::kWrite) std::memcpy(&r, gp<void>(in), std::min<u32>(in_len, sizeof r));
     if (code == sound::kMaster) {
-        if (r.value & 1) all->gain = std::bit_cast<u32>(r.gain[0]);
-        if (r.value & 2) all->mute = r.value2 != 0;
+        auto& level = all->level[r.value & 4 ? 1 : 0];
+        if (r.value & 1) level.gain = std::bit_cast<u32>(r.gain[0]);
+        if (r.value & 2) level.mute = r.value2 != 0;
         if (out_len < sizeof(sound::Master)) return st::SUCCESS;
-        auto peak = [&](int c) { return all->alive ? std::bit_cast<float>(all->peak[c].load()) : 0; };
-        *gp<sound::Master>(out) = {std::bit_cast<float>(all->gain.load()), all->mute, {peak(0), peak(1)}};
+        auto peak = [&](int c) { return all->alive ? std::bit_cast<float>(level.peak[c].load()) : 0; };
+        *gp<sound::Master>(out) = {std::bit_cast<float>(level.gain.load()), level.mute, {peak(0), peak(1)}};
         info = sizeof(sound::Master);
         return st::SUCCESS;
     }
     if (code == sound::kOpen) {
-        if (open->stream >= 0) return st::INVALID_PARAMETER;
-        open->stream = take_stream(r.value == 1);
+        if (open->stream >= 0 || r.value > 2) return st::INVALID_PARAMETER;
+        open->stream = take_stream(static_cast<u32>(r.value));
         return open->stream < 0 ? st::NO_MEMORY : st::SUCCESS;
     }
     if (open->stream < 0) return st::INVALID_PARAMETER;
@@ -144,6 +145,7 @@ NTSTATUS sound_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 out, u32 out_len
         case sound::kReset:
             if (s.running) return st::INVALID_PARAMETER;
             s.written = s.read = 0;
+            s.restart.fetch_add(1);
             return st::SUCCESS;
         case sound::kWrite: {
             u64 at = s.written;
@@ -176,7 +178,7 @@ NTSTATUS sound_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 out, u32 out_len
             go_on(all, *open);
             auto peak = [&](int c) { return s.running ? std::bit_cast<float>(s.peak[c].load()) : 0; };
             u64 read = s.read;  // first: it never passes `written`
-            *gp<sound::Status>(out) = {s.written, read, s.running, all->latency, {peak(0), peak(1)}};
+            *gp<sound::Status>(out) = {s.written, read, s.running, all->latency, {peak(0), peak(1)}, all->cushion, 0};
             info = sizeof(sound::Status);
             return st::SUCCESS;
         }

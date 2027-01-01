@@ -6,10 +6,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 
 #include "../boot.hpp"
 #include "../fs.hpp"
@@ -251,10 +254,333 @@ u32 write_account_sid(u64 at, Account a) {
 
 // ---- opening ------------------------------------------------------------------------------
 
+// An executable below WindowsApps belongs to the package named by its first subdirectory:
+// Name_Version_Processor_Resource_Publisher. Use the image of the token's owner, not the caller.
+std::u16string package_name(const std::u16string& path) {
+    constexpr std::u16string_view marker = u"\\WINDOWSAPPS\\";
+    const size_t at = upcase(path).find(marker);
+    if (at == std::u16string::npos) return {};
+    const size_t start = at + marker.size(), end = path.find(u'\\', start);
+    if (end == std::u16string::npos) return {};
+    const auto full = path.substr(start, end - start);
+    return std::count(full.begin(), full.end(), u'_') == 4 ? full : std::u16string();
+}
+
+static std::u16string family_from_full(const std::u16string& full) {
+    const size_t first = full.find(u'_'), last = full.rfind(u'_');
+    if (first == std::u16string::npos || last == std::u16string::npos || first == last) return {};
+    return full.substr(0, first) + full.substr(last);
+}
+
+static void copy_package(Token& dst, const Token& src) {
+    dst.package = src.package;
+    dst.package_app_id = src.package_app_id;
+    dst.package_family = src.package_family;
+}
+
+static std::array<u8, 32> sha256_bytes(const u8* data, size_t len) {
+    static constexpr u32 k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+    };
+    std::array<u32, 8> h{0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+                         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    std::vector<u8> buf(data, data + len);
+    buf.push_back(0x80);
+    while ((buf.size() % 64) != 56) buf.push_back(0);
+    const u64 bits = static_cast<u64>(len) * 8;
+    for (int i = 7; i >= 0; --i) buf.push_back(static_cast<u8>(bits >> (i * 8)));
+    for (size_t off = 0; off < buf.size(); off += 64) {
+        u32 w[64]{};
+        for (int i = 0; i < 16; ++i)
+            w[i] = (u32(buf[off + i * 4]) << 24) | (u32(buf[off + i * 4 + 1]) << 16) |
+                   (u32(buf[off + i * 4 + 2]) << 8) | u32(buf[off + i * 4 + 3]);
+        for (int i = 16; i < 64; ++i) {
+            const u32 s0 = std::rotr(w[i - 15], 7) ^ std::rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const u32 s1 = std::rotr(w[i - 2], 17) ^ std::rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            const u32 S1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+            const u32 ch = (e & f) ^ (~e & g);
+            const u32 t1 = hh + S1 + ch + k[i] + w[i];
+            const u32 S0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+            const u32 maj = (a & b) ^ (a & c) ^ (b & c);
+            const u32 t2 = S0 + maj;
+            hh = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+        }
+        h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
+    }
+    std::array<u8, 32> out{};
+    for (int i = 0; i < 8; ++i) {
+        out[i * 4 + 0] = static_cast<u8>(h[i] >> 24);
+        out[i * 4 + 1] = static_cast<u8>(h[i] >> 16);
+        out[i * 4 + 2] = static_cast<u8>(h[i] >> 8);
+        out[i * 4 + 3] = static_cast<u8>(h[i]);
+    }
+    return out;
+}
+
+static std::u16string publisher_id(const std::u16string& publisher) {
+    std::vector<u8> bytes;
+    bytes.reserve(publisher.size() * 2);
+    for (char16_t ch : publisher) {
+        bytes.push_back(static_cast<u8>(ch & 0xFF));
+        bytes.push_back(static_cast<u8>((ch >> 8) & 0xFF));
+    }
+    const auto digest = sha256_bytes(bytes.data(), bytes.size());
+    static constexpr char kAlphabet[] = "0123456789abcdefghjkmnpqrstvwxyz";
+    u64 bits = 0;
+    for (int i = 0; i < 8; ++i) bits = (bits << 8) | digest[i];
+    std::u16string out;
+    out.reserve(13);
+    for (int i = 0; i < 13; ++i) {
+        const int shift = 64 - 5 * (i + 1);
+        const u32 idx = shift >= 0 ? static_cast<u32>((bits >> shift) & 0x1F) : static_cast<u32>((bits << (-shift)) & 0x1F);
+        out.push_back(static_cast<char16_t>(kAlphabet[idx]));
+    }
+    return out;
+}
+
+static bool utf8_to_u16(std::string_view s, std::u16string& out) {
+    out.clear();
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const u8 c = static_cast<u8>(s[i]);
+        u32 cp = 0;
+        size_t need = 0;
+        if (c < 0x80) cp = c, need = 1;
+        else if ((c & 0xE0) == 0xC0) cp = c & 0x1F, need = 2;
+        else if ((c & 0xF0) == 0xE0) cp = c & 0x0F, need = 3;
+        else if ((c & 0xF8) == 0xF0) cp = c & 0x07, need = 4;
+        else return false;
+        if (i + need > s.size()) return false;
+        for (size_t j = 1; j < need; ++j) {
+            const u8 cont = static_cast<u8>(s[i + j]);
+            if ((cont & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cont & 0x3F);
+        }
+        if ((need == 2 && cp < 0x80) || (need == 3 && cp < 0x800) || (need == 4 && cp < 0x10000) ||
+            cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            return false;
+        if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char16_t>(cp));
+        } else {
+            cp -= 0x10000;
+            out.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
+            out.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
+        }
+        i += need;
+    }
+    return true;
+}
+
+static std::string decode_xml_entities(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '&') {
+            out.push_back(s[i]);
+            continue;
+        }
+        const size_t semi = s.find(';', i + 1);
+        if (semi == std::string_view::npos) {
+            out.push_back(s[i]);
+            continue;
+        }
+        const std::string_view ent = s.substr(i + 1, semi - i - 1);
+        if (ent == "amp") out.push_back('&');
+        else if (ent == "lt") out.push_back('<');
+        else if (ent == "gt") out.push_back('>');
+        else if (ent == "quot") out.push_back('"');
+        else if (ent == "apos") out.push_back('\'');
+        else out.append(s.substr(i, semi - i + 1));
+        i = semi;
+    }
+    return out;
+}
+
+static std::string strip_xml_comments(std::string_view xml) {
+    std::string out;
+    out.reserve(xml.size());
+    size_t i = 0;
+    while (i < xml.size()) {
+        const size_t cstart = xml.find("<!--", i);
+        if (cstart == std::string_view::npos) {
+            out.append(xml.substr(i));
+            break;
+        }
+        out.append(xml.substr(i, cstart - i));
+        const size_t cend = xml.find("-->", cstart + 4);
+        if (cend == std::string_view::npos) break;
+        i = cend + 3;
+    }
+    return out;
+}
+
+static std::string xml_attr(std::string_view tag, std::string_view attr) {
+    for (size_t p = 0; (p = tag.find(attr, p)) != std::string_view::npos; p += attr.size()) {
+        if (p == 0 || !std::isspace(static_cast<u8>(tag[p - 1]))) continue;
+        size_t q = p + attr.size();
+        while (q < tag.size() && std::isspace(static_cast<u8>(tag[q]))) ++q;
+        if (q >= tag.size() || tag[q] != '=') continue;
+        ++q;
+        while (q < tag.size() && std::isspace(static_cast<u8>(tag[q]))) ++q;
+        if (q >= tag.size() || (tag[q] != '"' && tag[q] != '\'')) continue;
+        const char quote = tag[q++];
+        const size_t close = tag.find(quote, q);
+        if (close == std::string_view::npos) return {};
+        return decode_xml_entities(tag.substr(q, close - q));
+    }
+    return {};
+}
+
+static std::vector<std::string_view> xml_tags(std::string_view xml, std::string_view name) {
+    std::vector<std::string_view> out;
+    for (size_t p = 0; (p = xml.find(name, p)) != std::string_view::npos; p += name.size()) {
+        const char before = p ? xml[p - 1] : 0;
+        const size_t after_pos = p + name.size();
+        if ((before != '<' && before != ':') || after_pos >= xml.size()) continue;
+        const char after = xml[after_pos];
+        if (!std::isspace(static_cast<u8>(after)) && after != '>' && after != '/') continue;
+        const size_t end = xml.find('>', after_pos);
+        if (end == std::string_view::npos) break;
+        out.push_back(xml.substr(after_pos, end - after_pos));
+    }
+    return out;
+}
+
+static bool read_manifest_file(const std::u16string& nt_path, std::string& xml) {
+    ResolvedPath at;
+    if (!nt_success(resolve_nt_path(nt_path, at)) || at.host.empty()) return false;
+    int fd = ::open(at.host.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat sb;
+    bool ok = fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0 && sb.st_size <= (1 << 20);
+    if (ok) {
+        xml.resize(static_cast<size_t>(sb.st_size));
+        size_t got = 0;
+        while (got < xml.size()) {
+            const ssize_t r = ::read(fd, xml.data() + got, xml.size() - got);
+            if (r <= 0) {
+                ok = false;
+                break;
+            }
+            got += static_cast<size_t>(r);
+        }
+    }
+    ::close(fd);
+    return ok;
+}
+
+static std::u16string normalize_rel_path(std::u16string s) {
+    for (char16_t& ch : s)
+        if (ch == u'/') ch = u'\\';
+    while (s.size() >= 2 && s[0] == u'.' && s[1] == u'\\') s.erase(0, 2);
+    return upcase(s);
+}
+
+static bool bad_id_part(std::string_view s) {
+    return s.empty() || s.find('/') != std::string_view::npos || s.find('\\') != std::string_view::npos;
+}
+
+void set_token_package(Token& token, const std::u16string& path) {
+    token.package.clear();
+    token.package_app_id.clear();
+    token.package_family.clear();
+
+    const size_t last_sep = path.find_last_of(u"\\/");
+    if (last_sep == std::u16string::npos) return;
+    const std::u16string exe_dir = path.substr(0, last_sep);
+    const std::u16string fallback = package_name(path);
+    if (fallback.empty()) return;  // a manifest elsewhere is only a file: Windows gives an identity to packages that are installed
+
+    std::u16string manifest_dir = exe_dir;
+    std::string raw_xml;
+    bool found_manifest = read_manifest_file(exe_dir + u"\\AppxManifest.xml", raw_xml);
+    if (!found_manifest) {
+        constexpr std::u16string_view marker = u"\\WINDOWSAPPS\\";
+        const size_t at = upcase(path).find(marker);
+        const size_t start = at + marker.size();
+        const size_t end = path.find(u'\\', start);
+        if (at != std::u16string::npos && end != std::u16string::npos) {
+            const std::u16string pkg_root = path.substr(0, end);
+            if (upcase(pkg_root) != upcase(exe_dir) && read_manifest_file(pkg_root + u"\\AppxManifest.xml", raw_xml)) {
+                manifest_dir = pkg_root;
+                found_manifest = true;
+            }
+        }
+    }
+
+    if (!found_manifest) {
+        token.package = fallback;
+        token.package_app_id = u"App";
+        token.package_family = family_from_full(fallback);
+        return;
+    }
+
+    // Strip UTF-8 BOM if present, then XML comments.
+    std::string_view view(raw_xml);
+    if (view.size() >= 3 && u8(view[0]) == 0xEF && u8(view[1]) == 0xBB && u8(view[2]) == 0xBF) view.remove_prefix(3);
+    const std::string xml = strip_xml_comments(view);
+
+    const auto id_tags = xml_tags(xml, "Identity");
+    if (id_tags.empty()) return;
+    const std::string name_s = xml_attr(id_tags[0], "Name");
+    const std::string ver_s = xml_attr(id_tags[0], "Version");
+    const std::string arch_s = xml_attr(id_tags[0], "ProcessorArchitecture");
+    const std::string res_s = xml_attr(id_tags[0], "ResourceId");
+    const std::string pub_s = xml_attr(id_tags[0], "Publisher");
+    if (bad_id_part(name_s) || bad_id_part(ver_s) || bad_id_part(arch_s) || bad_id_part(pub_s)) return;
+    if (res_s.find('/') != std::string::npos || res_s.find('\\') != std::string::npos) return;
+
+    std::u16string name, ver, arch, res, pub;
+    if (!utf8_to_u16(name_s, name) || !utf8_to_u16(ver_s, ver) || !utf8_to_u16(arch_s, arch) ||
+        !utf8_to_u16(res_s, res) || !utf8_to_u16(pub_s, pub))
+        return;
+
+    const std::u16string pub_id = publisher_id(pub);
+    const std::u16string full = name + u"_" + ver + u"_" + arch + u"_" + res + u"_" + pub_id;
+    const std::u16string family = name + u"_" + pub_id;
+    if (std::count(full.begin(), full.end(), u'_') != 4) return;
+    if (upcase(fallback) != upcase(full)) return;
+
+    std::u16string app_id;
+    if (path.size() > manifest_dir.size() + 1) {
+        const std::u16string rel_exe = normalize_rel_path(path.substr(manifest_dir.size() + 1));
+        for (std::string_view tag : xml_tags(xml, "Application")) {
+            const std::string exe_s = xml_attr(tag, "Executable");
+            const std::string aid_s = xml_attr(tag, "Id");
+            std::u16string exe_u16, aid_u16;
+            if (!exe_s.empty() && !aid_s.empty() && utf8_to_u16(exe_s, exe_u16) && utf8_to_u16(aid_s, aid_u16) &&
+                normalize_rel_path(exe_u16) == rel_exe) {
+                app_id = aid_u16;
+                break;
+            }
+        }
+    }
+    if (app_id.empty()) {
+        app_id = u"App";
+    }
+
+    token.package = full;
+    token.package_app_id = app_id;
+    token.package_family = family;
+}
+
 static NTSTATUS open_process_token(u64 h, u32 access, u64 out) {
     std::shared_ptr<Token> t;
     if (auto p = remote_process(h)) {
         t = make_token(p->cell ? p->cell->token : system_token_state(p->session));
+        set_token_package(*t, p->image_path);
     } else {
         t = process_token();
     }
@@ -309,8 +635,7 @@ static void put_privileges(const Token& t, u64 at) {
     }
 }
 
-static NTSTATUS write_security_attributes(const Token& tok, const std::vector<std::u16string>* asked,
-                                          u64 to, u32 cap, u32* ret, bool not_found_when_empty);
+static NTSTATUS security_attributes(const Token& token, u64 names, u32 count, u64 to, u32 len, u32* ret);
 
 NTSYS(NtQueryInformationToken) {
     NTSTATUS s;
@@ -460,14 +785,12 @@ NTSYS(NtQueryInformationToken) {
             std::memset(gp<void>(buf), 0, 16);
             return st::SUCCESS;
         }
+        case 39: return security_attributes(*t, 0, 0, buf, len, ret);  // TokenSecurityAttributes
         case 33: case 34: {  // claims of the user and the device: none
             if (!need(16)) return st::BUFFER_TOO_SMALL;
             std::memset(gp<void>(buf), 0, 16);
             *gp<u16>(buf) = 1;
             return st::SUCCESS;
-        }
-        case 39: {  // TokenSecurityAttributes
-            return write_security_attributes(*t, nullptr, buf, len, ret, false);
         }
         case 41: {  // TokenProcessTrustLevel: who may write trust labels. Services that ask for protection have one.
             struct { u8 revision = 1, count = 2, authority[6] = {0, 0, 0, 0, 0, 19}; u32 type, level; } sid;
@@ -834,43 +1157,50 @@ void set_token_package(const PackageInfo& pkg) {
     if (idx) g_token->logon = idx;
 }
 
-static NTSTATUS write_security_attributes(const Token& tok, const std::vector<std::u16string>* asked,
-                                          u64 to, u32 cap, u32* ret, bool not_found_when_empty) {
+// Both token queries return TOKEN_SECURITY_ATTRIBUTES_INFORMATION. Only the named query filters the list.
+// The only attributes are those of a packaged program: WIN://SYSAPPID with the package's full name, the program's name in it and
+// the name of the package's family, and WIN://PKG with what kind of package it is (plus WIN://PKGHOSTID when set).
+static NTSTATUS security_attributes(const Token& token, u64 names, u32 count, u64 to, u32 len, u32* ret) {
     struct Attribute {
         std::u16string name;
         std::vector<std::u16string> texts;
         u64 number;
     };
     std::vector<Attribute> all, found;
-    if (const Logon* l = logon_of(tok)) {
+    if (const auto& full = token.package; !full.empty()) {
+        const std::u16string app_id = token.package_app_id.empty() ? std::u16string(u"App") : token.package_app_id;
+        const std::u16string family = token.package_family.empty() ? family_from_full(full) : token.package_family;
+        all.push_back({u"WIN://SYSAPPID", {full, app_id, family}, 0});
+        all.push_back({u"WIN://PKG", {}, 3ull << 32 | 5});  // from the Store; a packaged program with full trust
+    } else if (const Logon* l = logon_of(token)) {
         if (l->pkg_full[0]) {
             const std::u16string full(l->pkg_full);
             const std::u16string app = l->pkg_app[0] ? std::u16string(l->pkg_app) : u"App";
-            all.push_back({u"WIN://SYSAPPID", {full, app, full.substr(0, full.find(u'_')) + full.substr(full.rfind(u'_'))}, 0});
+            all.push_back({u"WIN://SYSAPPID", {full, app, family_from_full(full)}, 0});
         }
         if (l->pkg_full[0] || l->pkg_flags)
-            all.push_back({u"WIN://PKG", {}, l->pkg_flags ? l->pkg_flags : (3ull << 32 | 5)});  // Store full-trust package
-        if (l->has_pkg_host_id)
-            all.push_back({u"WIN://PKGHOSTID", {}, l->pkg_host_id});
+            all.push_back({u"WIN://PKG", {}, l->pkg_flags ? l->pkg_flags : (3ull << 32 | 5)});
     }
-    if (!asked || asked->empty()) found = all;
-    else {
-        for (const auto& name : *asked)
-            for (auto& a : all)
-                if (a.name == name) found.push_back(a);
+    if (const Logon* l = logon_of(token); l && l->has_pkg_host_id)
+        all.push_back({u"WIN://PKGHOSTID", {}, l->pkg_host_id});
+    if (!count) found = std::move(all);
+    for (u32 i = 0; i < count; ++i) {
+        const u64 at = names + 16 * i;
+        if (!AddressSpace::get().readable(at, 16)) return st::ACCESS_VIOLATION;
+        const u32 n = *gp<u16>(at);
+        const u64 text = *gp<u64>(at + 8);
+        if (n && !AddressSpace::get().readable(text, n)) return st::ACCESS_VIOLATION;
+        if (all.empty()) continue;
+        const std::u16string asked = upcase(std::u16string(gp<char16_t>(text), n / 2));
+        for (auto& a : all)
+            if (a.name == asked) found.push_back(a);
     }
-    if (found.empty()) {
-        if (not_found_when_empty) {
-            if (asked)
-                for (const auto& nm : *asked) PN_INFO("[token] security attr not found: %s", narrow(nm).c_str());
-            if (ret) *ret = 0;
-            return st::NOT_FOUND;
+    if (count && found.empty()) {
+        if (ret) {
+            if (!AddressSpace::get().writable(reinterpret_cast<u64>(ret), sizeof(u32))) return st::ACCESS_VIOLATION;
+            *ret = 0;
         }
-        if (ret) *ret = 16;
-        if (cap < 16) return st::BUFFER_TOO_SMALL;
-        std::memset(gp<void>(to), 0, 16);
-        *gp<u16>(to) = 1;
-        return st::SUCCESS;
+        return st::NOT_FOUND;
     }
     const u64 heads = 16, values = heads + 40 * found.size();  // {Version, Reserved, AttributeCount, Attribute pointer}
     u64 texts = values, n = values;
@@ -879,8 +1209,12 @@ static NTSTATUS write_security_attributes(const Token& tok, const std::vector<st
         texts += size, n += size + a.name.size() * 2;
         for (auto& t : a.texts) n += t.size() * 2;
     }
-    if (ret) *ret = u32(n);
-    if (cap < n) return st::BUFFER_TOO_SMALL;
+    if (ret) {
+        if (!AddressSpace::get().writable(reinterpret_cast<u64>(ret), sizeof(u32))) return st::ACCESS_VIOLATION;
+        *ret = u32(n);
+    }
+    if (len < n) return st::BUFFER_TOO_SMALL;
+    if (!AddressSpace::get().writable(to, n)) return st::ACCESS_VIOLATION;
     std::memset(gp<void>(to), 0, n);
     *gp<u16>(to) = 1;
     *gp<u32>(to + 4) = u32(found.size());
@@ -907,18 +1241,9 @@ static NTSTATUS write_security_attributes(const Token& tok, const std::vector<st
 
 NTSYS(NtQuerySecurityAttributesToken) {
     NTSTATUS s;
-    auto tok = token_of(c, c.arg(0), s);
-    if (!tok) return s;
-    std::vector<std::u16string> asked;
-    for (u32 i = 0; i < c.arg32(2); ++i) {
-        const u64 at = c.arg(1) + 16 * i;
-        if (!AddressSpace::get().readable(at, 16)) return st::ACCESS_VIOLATION;
-        const u32 n = *gp<u16>(at);
-        const u64 text = *gp<u64>(at + 8);
-        if (n && !AddressSpace::get().readable(text, n)) return st::ACCESS_VIOLATION;
-        asked.push_back(upcase(std::u16string(gp<char16_t>(text), n / 2)));
-    }
-    return write_security_attributes(*tok, &asked, c.arg(3), c.arg32(4), out_ptr<u32>(c.arg(5)), true);
+    auto t = token_of(c, c.arg(0), s);
+    if (!t) return s;
+    return security_attributes(*t, c.arg(1), c.arg32(2), c.arg(3), c.arg32(4), out_ptr<u32>(c.arg(5)));
 }
 
 // (Token, Class, Information, Length)
@@ -1013,6 +1338,7 @@ NTSYS(NtDuplicateToken) {
     auto t = token_of(c, c.arg(0), s);
     if (!t) return s;
     auto n = make_token(token_state(t.get()));
+    copy_package(*n, *t);
     n->impersonation = c.arg32(4) == 2;
     // The level comes with OBJECT_ATTRIBUTES.SecurityQualityOfService.
     if (u64 qos = c.arg(2) ? *gp<u64>(c.arg(2) + 0x28) : 0) n->level = *gp<u32>(qos + 4) & 3;
@@ -1026,6 +1352,7 @@ NTSYS(NtFilterToken) {
     auto t = token_of(c, c.arg(0), s);
     if (!t) return s;
     auto n = make_token(token_state(t.get()));
+    copy_package(*n, *t);
     const u32 flags = c.arg32(1);
     if (u64 off = c.arg(2))  // TOKEN_GROUPS. Of the groups only Administrators makes a difference here.
         for (u32 i = 0; i < *gp<u32>(off); ++i) {
@@ -1049,7 +1376,9 @@ NTSYS(NtCreateLowBoxToken) {
     NTSTATUS s;
     auto t = token_of(c, c.arg(1), s);
     if (!t) return s;
-    put_word(c.arg(0), handles().insert(make_token(token_state(t.get())), c.arg32(2), handle_attributes(c.arg(3))));
+    auto n = make_token(token_state(t.get()));
+    copy_package(*n, *t);
+    put_word(c.arg(0), handles().insert(n, c.arg32(2), handle_attributes(c.arg(3))));
     return st::SUCCESS;
 }
 

@@ -70,12 +70,18 @@ struct Level {
     bool dark = false;            // as the program wanted its menus when this one was opened
 };
 
-void bar_unselect(Window* w) {
+void bar_unselect(Call& c, Window* w) {
     Menu* m = w ? menu_of(w->menu) : nullptr;
     if (!m || m->hot < 0) return;
     m->hot = -1;
-    Painter p(w);
-    menu_bar_paint(p, w, menu_bar_rect(w));
+    if (!w->bar_own) {
+        if (!w->bar_own) {
+            Painter p(w);
+            menu_bar_paint(p, w, menu_bar_rect(w));
+        }
+        menu_bar_by_program(c, w);
+    }
+    menu_bar_by_program(c, w);
 }
 
 struct Tracker {
@@ -679,7 +685,7 @@ struct Tracker {
             }
         }
         close_to(0);
-        if (bar) bar_unselect(own());
+        if (bar) bar_unselect(c, own());
         if (q.capture == owner) change_capture(c, q, 0);
         q.menu_owner = 0;
     }
@@ -702,6 +708,14 @@ void deliver(Tracker& t, u64 root) {
 }
 
 }  // namespace
+
+bool menu_ground(Painter& p, const Menu& m, const Rect& r, u32& ink, u32& gray, u32& hot) {
+    if (!brush_of(m)) return false;
+    const Look& look = look_of(m, false);
+    paint_back(p, m, look, r);
+    ink = look.ink, gray = look.gray, hot = look.hot;
+    return true;
+}
 
 u64 track_popup(Call& c, u64 hmenu, u32 flags, i32 x, i32 y, Window* owner, const Rect* exclude) {
     if (!menu_of(hmenu) || !owner) return 0;
@@ -798,7 +812,7 @@ void cancel_menu(Call& c, Window* owner) {
     for (Window* w = desktop()->first_child(); w; w = w->next())
         if (w->tid == owner->tid && w->server_proc && w->visible()) popups.push_back(w->hwnd);
     for (u64 popup : popups) show_window(c, window(popup), 0 /*SW_HIDE*/);
-    bar_unselect(window(owner->hwnd));
+    bar_unselect(c, window(owner->hwnd));
 }
 
 NTSYS(NtUserEndMenu) {

@@ -39,7 +39,7 @@ struct Wave {
 
     void tell(UINT message, WAVEHDR* h) {
         static const Callback call = [] {
-            HMODULE m = GetModuleHandleW(L"winmmbase.dll");
+            HMODULE m = GetModuleHandleW(L"pntwinmm1.dll");  // Windows' winmmbase.dll (kernel/src/fs.cpp)
             FARPROC p = m ? GetProcAddress(m, "DriverCallback") : nullptr;
             if (!p && (m = GetModuleHandleW(L"winmm.dll"))) p = GetProcAddress(m, "DriverCallback");
             return reinterpret_cast<Callback>(reinterpret_cast<void*>(p));
@@ -235,9 +235,22 @@ MMRESULT endpoint(bool recording, UINT message, DWORD_PTR p1, DWORD_PTR p2) {
     const wchar_t* id = recording ? L"{0.0.1.00000000}.{5e1f7a10-6d4c-4b0e-9a35-706e74730002}" : L"{0.0.0.00000000}.{5e1f7a10-6d4c-4b0e-9a35-706e74730001}";
     DWORD bytes = (lstrlenW(id) + 1) * sizeof(wchar_t);
     if (message == DRV_QUERYFUNCTIONINSTANCEIDSIZE) return *reinterpret_cast<DWORD*>(p1) = bytes, MMSYSERR_NOERROR;
-    if (p2 < bytes) return MMSYSERR_INVALPARAM;
+    if (p2 < bytes) return MMSYSERR_MOREDATA;
     memcpy(reinterpret_cast<void*>(p1), id, bytes);
     return MMSYSERR_NOERROR;
+}
+
+// winmm does not pass that question on to a driver that Drivers32 names, and answers with an empty name itself. Programs
+// that look for the endpoint then (Qt's) find no device at all, so waveOutMessage and waveInMessage are ours.
+MMRESULT ask(bool recording, void* device, UINT message, DWORD_PTR p1, DWORD_PTR p2) {
+    using Message = MMRESULT(WINAPI*)(void*, UINT, DWORD_PTR, DWORD_PTR);
+    static const HMODULE own = LoadLibraryW(L"pntwinmm1.dll");
+    static const Message messages[] = {reinterpret_cast<Message>(GetProcAddress(own, "waveOutMessage")),
+                                       reinterpret_cast<Message>(GetProcAddress(own, "waveInMessage"))};
+    MMRESULT r = messages[recording](device, message, p1, p2);
+    if (r || (message != DRV_QUERYFUNCTIONINSTANCEID && message != DRV_QUERYFUNCTIONINSTANCEIDSIZE)) return r;
+    // The first device is ours: Drivers32 has "wave" before the others. The mapper is no endpoint.
+    return device ? r : endpoint(recording, message, p1, p2);
 }
 
 constexpr DWORD kFormats = 0xFFFFF;  // 11 to 96 kHz, 8 and 16 bits, mono and stereo
@@ -275,7 +288,6 @@ extern "C" DWORD WINAPI PntWodMessage(UINT, UINT message, DWORD_PTR user, DWORD_
             g_volume = static_cast<DWORD>(p1);
             if (w) set_volume(w);
             return MMSYSERR_NOERROR;
-        case DRV_QUERYFUNCTIONINSTANCEID: case DRV_QUERYFUNCTIONINSTANCEIDSIZE: return endpoint(false, message, p1, p2);
     }
     return MMSYSERR_NOTSUPPORTED;  // preparing a header too: winmm then does it itself
 }
@@ -300,7 +312,6 @@ extern "C" DWORD WINAPI PntWidMessage(UINT, UINT message, DWORD_PTR user, DWORD_
         case WIDM_STOP: return w->stop(), MMSYSERR_NOERROR;
         case WIDM_RESET: return w->reset(), MMSYSERR_NOERROR;
         case WIDM_GETPOS: return w->position(reinterpret_cast<MMTIME*>(p1));
-        case DRV_QUERYFUNCTIONINSTANCEID: case DRV_QUERYFUNCTIONINSTANCEIDSIZE: return endpoint(true, message, p1, p2);
     }
     return MMSYSERR_NOTSUPPORTED;
 }
@@ -311,3 +322,6 @@ extern "C" LRESULT WINAPI PntDriverProc(DWORD_PTR, HDRVR, UINT message, LPARAM, 
     }
     return 0;
 }
+
+extern "C" MMRESULT WINAPI PntWaveOutMessage(HWAVEOUT h, UINT message, DWORD_PTR p1, DWORD_PTR p2) { return ask(false, h, message, p1, p2); }
+extern "C" MMRESULT WINAPI PntWaveInMessage(HWAVEIN h, UINT message, DWORD_PTR p1, DWORD_PTR p2) { return ask(true, h, message, p1, p2); }

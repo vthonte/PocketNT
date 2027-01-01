@@ -1,0 +1,9 @@
+select: sent 0, readable 1, received 10054, then 10035
+two sends: 0 0, received 10054
+events: sent 0, told 1, FD_READ 1, received 10054
+events: told of an answer 1, received 0
+a receive that waits: pending 1, sent 0, ended 1, 10054
+turned off: 0, sent 0, readable 0, received 10035, sent 0 0, received 10035
+turned off: an answer: readable 1, received 0
+turned on: 0, sent 0, readable 1, received 10054
+[exit 0]

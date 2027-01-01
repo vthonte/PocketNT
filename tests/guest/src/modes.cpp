@@ -58,7 +58,7 @@ static void direct_draw() {
     if (DirectDrawCreateEx(nullptr, reinterpret_cast<void**>(&dd), IID_IDirectDraw7, nullptr) || !dd) return check("DirectDraw", false);
     int found = 0;
     dd->EnumDisplayModes(0, nullptr, &found, each);
-    check("DirectDraw lists 640x480", found == 2);
+    check("DirectDraw lists 640x480", found == 3);
     dd->SetCooperativeLevel(g_window, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
     for (DWORD bits : {32, 16}) {
         check(bits == 32 ? "DirectDraw, 32 bits" : "DirectDraw, 16 bits", dd->SetDisplayMode(640, 480, bits, 0, 0) == DD_OK);
@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
     int usual = 0;
     for (int i = 0; EnumDisplaySettingsW(nullptr, i, &d); ++i)
         for (int w : {640, 800, 1024}) usual += int(d.dmPelsWidth) == w && int(d.dmPelsHeight) == w * 3 / 4;
-    check("the usual sizes, with 16 and 32 bits", usual == 6);
+    check("the usual sizes, with 8, 16 and 32 bits", usual == 9);
     check("only a try", change(640, 480, 16, CDS_TEST) == DISP_CHANGE_SUCCESSFUL && width() == own);
     check("a size that there is not", change(641, 480, 32, CDS_FULLSCREEN) == DISP_CHANGE_BADMODE && width() == own);
     check("640x480", change(640, 480, 16, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL && small());

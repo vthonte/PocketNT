@@ -4,6 +4,8 @@ children: 1, all started and without a problem 1, end d
 list: 0 0, the root, its children and the monitor 1
 devices: all 1, present 1
 computer 1, a processor for each 1, display 1, disk 1, USB 0
+the shown display: 1, version of its driver 1
+by its interface: 1 0, its driver 0 1
 names: 1 1 1
 monitor: 0 PocketNT
 both ways the same: 1

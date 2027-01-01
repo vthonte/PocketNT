@@ -639,11 +639,12 @@ struct App {
             at = end + 1;
         }
     }
+    void full_screen() { SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); }
     void key(const SDL_KeyboardEvent& e) {
         const bool plain = !(e.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_LALT));
         // Full screen, where all keys are for Windows, also those that the system has for itself.
         if (e.down && e.scancode == SDL_SCANCODE_RETURN && e.mod & SDL_KMOD_CTRL && e.mod & SDL_KMOD_ALT) {
-            if (!e.repeat) SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            if (!e.repeat) full_screen();
             return;
         }
         if (e.key == SDLK_MODE || e.key == SDLK_LEVEL5_SHIFT) return;  // AltGr: what it makes of a key comes as text
@@ -988,6 +989,7 @@ int main(int argc, char** argv) {
                 SDL_PushEvent(&e);
             };
             if ((tray_toggle = SDL_InsertTrayEntryAt(tm, -1, "Hide", SDL_TRAYENTRY_BUTTON))) SDL_SetTrayEntryCallback(tray_toggle, push, reinterpret_cast<void*>(3));
+            if (SDL_TrayEntry* f = SDL_InsertTrayEntryAt(tm, -1, "Full screen (Ctrl+Alt+Enter)", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(f, push, reinterpret_cast<void*>(6));
             SDL_InsertTrayEntryAt(tm, -1, nullptr, SDL_TRAYENTRY_BUTTON);
             if (SDL_TrayEntry* q = SDL_InsertTrayEntryAt(tm, -1, "Quit", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(q, push, reinterpret_cast<void*>(4));
         }
@@ -1064,6 +1066,12 @@ int main(int argc, char** argv) {
                     SDL_HideWindow(app.window);
                     if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Show");
                 }
+                continue;
+            }
+            if (e.user.code == 6) {
+                SDL_ShowWindow(app.window), SDL_RaiseWindow(app.window);
+                if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Hide");
+                app.full_screen();
                 continue;
             }
             if (e.user.code == 4) {

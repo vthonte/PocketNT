@@ -555,6 +555,16 @@ static LRESULT app_bar(const COPYDATASTRUCT &data) {
     return TRUE;
 }
 
+// Start and the other popups are drawn as they open. One that is open closes, as when another window comes to the front.
+static void close_popup() {
+    HWND front = GetForegroundWindow();
+    if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) {
+        EndMenu();  // opened from it, such as the one of the power button
+        SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
+    }
+    start::hide();  // while the desktop starts, it would come to the front again
+}
+
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_shell_hook && msg) {
         if (wp == HSHELL_TASKMAN) {
@@ -569,9 +579,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == look_message()) {
         ui::load_theme();
-        // Start and the other popups are drawn as they open. One that is open closes, as when another window comes to the front.
-        HWND front = GetForegroundWindow();
-        if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
+        close_popup();
         if (g_edge != static_cast<int>(wp)) {  // all programs hear of another work area
             g_edge = static_cast<int>(wp);
             place();
@@ -595,12 +603,15 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             tell_reach();
             files::look_at_drives();
             return 0;
-        case WM_DISPLAYCHANGE:
+        case WM_DISPLAYCHANGE: {
+            const int before = px(96);
             ui::refresh_dpi();
+            if (px(96) != before) close_popup();
             place();
             changed();
-            wallpaper::paint();
+            wallpaper::fit(lp);
             return 0;
+        }
         case WM_SETTINGCHANGE:
             // Programs started from now on get the variables an installer has added.
             if (lp && !lstrcmpiW(reinterpret_cast<const wchar_t*>(lp), L"Environment")) {

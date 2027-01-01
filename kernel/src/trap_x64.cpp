@@ -1,14 +1,19 @@
 // The x64 part of trap.cpp: registers, exceptions and the way into a program.
 #ifdef __x86_64__
+#include <asm/ldt.h>
 #include <asm/prctl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
+#include <utility>
 
+#include "crash.hpp"
 #include "boot.hpp"
 #include "cpu.hpp"
 #include "cpu_x64.hpp"
@@ -26,6 +31,8 @@ void pn_segment();
 void (*pn_handlers[65])(int, siginfo_t*, void*);
 uint64_t pn_vdso[2];
 uint32_t pn_fsgsbase;
+uint64_t pn_ldt_base[LDT_ENTRIES];  // the 32-bit TEB of each entry of the LDT
+uint32_t pn_ldt_count;
 }
 
 namespace pn {
@@ -199,6 +206,7 @@ void raise_exception(ucontext_t* uc, const ExceptionRecord& rec) {
     if (!AddressSpace::get().writable(sp, top - sp)) {
         logf("[exception] %08x at %llx: no room on the stack, terminating", rec.ExceptionCode, (unsigned long long)rec.ExceptionAddress);
         dump_state(uc, 0);
+        crash_ends(uc, "ended by an exception, with no room left on its stack:", rec.ExceptionCode, &rec);
         exit_process(rec.ExceptionCode);
     }
     std::memset(gp<void>(sp), 0, kFixed);
@@ -320,6 +328,20 @@ u64* stack_top(u64 on = reinterpret_cast<u64>(__builtin_frame_address(0))) {
 bool g_through_entry = false;
 int g_signal_flags[65];
 bool in_x86(const ucontext_t* uc) { return static_cast<u16>(uc->uc_mcontext.gregs[REG_CSGSFS]) == 0x23; }
+// Without WRFSBASE, makes a descriptor for this base, so that set_fs can load it. Async-signal-safe.
+void need_descriptor(u64 base) {
+    if (pn_fsgsbase) return;
+    const u32 n = std::min<u32>(__atomic_load_n(&pn_ldt_count, __ATOMIC_ACQUIRE), LDT_ENTRIES);
+    for (u32 i = 0; i < n; ++i)
+        if (__atomic_load_n(&pn_ldt_base[i], __ATOMIC_ACQUIRE) == base) return;
+    const u32 i = __atomic_fetch_add(&pn_ldt_count, 1, __ATOMIC_ACQ_REL);
+    if (i >= LDT_ENTRIES || base >> 32) fatal("no descriptor for a 32-bit TEB at %llx", (unsigned long long)base);
+    user_desc d{};
+    d.entry_number = i, d.base_addr = static_cast<unsigned>(base), d.limit = 0xFFFFF;
+    d.seg_32bit = 1, d.limit_in_pages = 1, d.useable = 1;
+    if (syscall(SYS_modify_ldt, 0x11, &d, sizeof d) != 0) fatal("modify_ldt: %s", strerror(errno));
+    __atomic_store_n(&pn_ldt_base[i], base, __ATOMIC_RELEASE);
+}
 }  // namespace
 
 void handle_signal(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
@@ -367,6 +389,7 @@ bool cpu_lost_segment(int sig, ucontext_t* uc) {
     const u64 fs = t_self->teb + kWowTeb;
     if (in_x86(uc)) {
         if (top[kProgramFs] == fs) return false;
+        need_descriptor(fs);
         top[kNewFs] = fs;
         return true;
     }
@@ -374,6 +397,7 @@ bool cpu_lost_segment(int sig, ucontext_t* uc) {
     const u8* p = gp<u8>(uc_pc(uc));
     if (greg(uc, REG_TRAPNO) != 13 || !AddressSpace::get().readable(uc_pc(uc), 3) || p[0] != 0x41 || p[1] != 0x8E || p[2] != 0xE0) return false;
     uc_pc(uc) += 3;
+    need_descriptor(fs);
     top[kNewFs] = fs;
     return true;
 }
@@ -521,6 +545,7 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
                 if (n == 0x29) {  // __fastfail(code in rcx)
                     logf("[fastfail] code %llu at pc=%llx on thread %d", (unsigned long long)greg(uc, REG_RCX), (unsigned long long)pc, (int)gettid());
                     dump_state(uc, 0);
+                    crash_ends(uc, crash_fast_fail(greg(uc, REG_RCX)).c_str(), 0xC0000409);
                     exit_process(0xC0000409);
                 }
                 if (n == 0x2C) {
@@ -586,6 +611,7 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
              (unsigned long long)f.at, trap_number(uc), trap_error(uc));
         if (g_verbose >= 2) dump_state(uc, f.sig == SIGSEGV ? f.at : 0);
     }
+    crash_seen(uc, rec);
     raise_exception(uc, rec);
 }
 

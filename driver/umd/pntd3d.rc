@@ -2,6 +2,33 @@
 // referenced by HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Perflib\_V2Providers\{5c3b2414-fd1d-44fb-8b00-e3194209dd1a}.
 #include <winresrc.h>
 
+// Games that ask DxDiag for the driver's version get this one, the same as in the registry (nt/devices.cpp).
+1 VERSIONINFO
+FILEVERSION 10,26100,1,0
+PRODUCTVERSION 10,26100,1,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DRV
+FILESUBTYPE VFT2_DRV_DISPLAY
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "PocketNT"
+            VALUE "FileDescription", "PocketNT Direct3D driver"
+            VALUE "FileVersion", "10.26100.1.0"
+            VALUE "InternalName", "pntd3d"
+            VALUE "OriginalFilename", "pntd3d.dll"
+            VALUE "ProductName", "PocketNT"
+            VALUE "ProductVersion", "10.26100.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 STRINGTABLE

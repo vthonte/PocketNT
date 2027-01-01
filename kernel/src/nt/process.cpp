@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../crash.hpp"
 #include "../boot.hpp"
 #include "../image.hpp"
 #include "../hostinfo.hpp"
@@ -263,7 +264,7 @@ static NTSTATUS query_runs_file(Call& c) {
     const u64 file = *gp<u64>(c.arg(2));
     auto f = ref_as<File>(file, ObjType::File, s);
     if (!f || !handles().entry(file, e)) return f ? st::INVALID_HANDLE : s;
-    if (!(file_rights(e.access) & 0x20)) return st::ACCESS_DENIED;  // FILE_EXECUTE
+    if ((file_rights(e.access) & 0x100020) != 0x100020) return st::ACCESS_DENIED;  // FILE_EXECUTE and SYNCHRONIZE
     {
         std::lock_guard lk(wait_mutex());
         if (p->status() != st::PENDING) return st::UNSUCCESSFUL;
@@ -716,11 +717,13 @@ NTSYS(NtRaiseException) {
         }
         load_context(c, ctx);
         dump_state(c.uc, 0);  // a user's log says where it was
+        crash_ends(c.uc, "ended by an exception that it did not handle:", rec.ExceptionCode, &rec);
         exit_process(rec.ExceptionCode);
     }
     load_context(c, ctx);
     if (g_verbose >= 1)
         logf("[exception] raised %08x at %llx", rec.ExceptionCode, (unsigned long long)rec.ExceptionAddress);
+    crash_seen(c.uc, rec);
     raise_exception(c.uc, rec);
     return st::SUCCESS;
 }
@@ -771,6 +774,14 @@ NTSYS(NtTerminateProcess) {
     if (status >= 0x80000000u) {
         // A process that ends on an error: where it decided to.
         logf("[process] terminating with 0x%x from%s", status, cpu_callers(c.uc, 16).c_str());
+    }
+    // Not what programs say with a small negative number, nor Ctrl+C.
+    if (status >= 0x80000000u && status < 0xFFFF0000u && status != 0xC000013A) {
+        if (auto other = h ? remote_process(h) : nullptr) {
+            if (!other->stand_in && other->status() == st::PENDING) crash_ended(*other, status);
+        } else if (h == 0 || is_self_process(h)) {
+            crash_ends(c.uc, "ended itself", status);
+        }
     }
     if (h == 0) {
         // Ends every other thread; the caller goes on to run DLL detach and exit.

@@ -9,8 +9,8 @@
 namespace gl {
 namespace {
 
-void APIENTRY Enable(GLenum what) { NEED(c); if (!sets_unit(*c, what, 1)) c->on[what] = true; if (what == GL_BLEND) for (bool& b : c->no_blend) b = false; }
-void APIENTRY Disable(GLenum what) { NEED(c); if (!sets_unit(*c, what, 0)) c->on[what] = false; }
+void APIENTRY Enable(GLenum what) { NEED(c); if (!sets_unit(*c, what, 1)) c->on[what] = true; if (what == GL_SCISSOR_TEST) for (auto& p : c->ports) p.cuts = true; if (what == GL_BLEND) for (bool& b : c->no_blend) b = false; }
+void APIENTRY Disable(GLenum what) { NEED(c); if (!sets_unit(*c, what, 0)) c->on[what] = false; if (what == GL_SCISSOR_TEST) for (auto& p : c->ports) p.cuts = false; }
 GLboolean APIENTRY IsEnabled(GLenum what) { NEED(c) 0; return sets_unit(*c, what, -1) || c->enabled(what); }
 GLenum APIENTRY GetError() { NEED(c) GL_INVALID_OPERATION; return std::exchange(c->error, GLenum(GL_NO_ERROR)); }
 
@@ -33,6 +33,7 @@ void APIENTRY ColorMaski(GLuint i, GLboolean r, GLboolean g, GLboolean b, GLbool
 }
 void each(GLenum what, GLuint i, bool on) {
     NEED(c);
+    if (what == GL_SCISSOR_TEST) return i < 16 ? void((c->ports[i].cuts = on, i ? void() : void(c->on[what] = on))) : c->fail(GL_INVALID_VALUE);
     if (what != GL_BLEND) return c->fail(GL_INVALID_ENUM);
     if (i >= 8) return c->fail(GL_INVALID_VALUE);
     if (!c->enabled(GL_BLEND)) for (bool& b : c->no_blend) b = true;
@@ -49,8 +50,12 @@ void place(int* to, GLint x, GLint y, GLsizei w, GLsizei h) {
     if (w < 0 || h < 0) return c->fail(GL_INVALID_VALUE);
     to[0] = x, to[1] = y, to[2] = w, to[3] = h;
 }
-void APIENTRY Viewport(GLint x, GLint y, GLsizei w, GLsizei h) { NEED(c); place(c->viewport, x, y, w, h); }
-void APIENTRY Scissor(GLint x, GLint y, GLsizei w, GLsizei h) { NEED(c); place(c->scissor, x, y, w, h); }
+void APIENTRY Viewport(GLint x, GLint y, GLsizei w, GLsizei h) { NEED(c); place(c->viewport, x, y, w, h), c->many_ports = false; }
+void APIENTRY Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+    NEED(c);
+    place(c->scissor, x, y, w, h);
+    for (auto& p : c->ports) std::copy(c->scissor, c->scissor + 4, p.cut);
+}
 
 void APIENTRY Flush() {
     NEED(c);
@@ -59,7 +64,11 @@ void APIENTRY Flush() {
     if (!formats[c->format - 1].twice) c->surface->present(d);  // with one buffer this is when it shows
     d.context->Flush();
 }
-void APIENTRY Finish() { Flush(); }
+void APIENTRY Finish() {
+    Flush();
+    Lock l(*Device::get());
+    Buffer::arrived(*Device::get());
+}
 
 const char* const extensions[] = {
     "GL_ARB_multitexture", "GL_ARB_texture_env_add", "GL_ARB_texture_env_combine", "GL_EXT_texture_env_combine", "GL_ARB_texture_env_dot3", "GL_ARB_texture_cube_map",
@@ -69,19 +78,26 @@ const char* const extensions[] = {
     "GL_EXT_texture_compression_s3tc", "GL_ARB_texture_compression_rgtc", "GL_ARB_texture_compression_bptc", "GL_EXT_texture_filter_anisotropic", "GL_EXT_texture_sRGB", "GL_EXT_texture_array",
     "GL_ARB_framebuffer_sRGB", "GL_ARB_half_float_vertex", "GL_ARB_half_float_pixel", "GL_ARB_pixel_buffer_object", "GL_ARB_map_buffer_range", "GL_ARB_copy_buffer", "GL_ARB_uniform_buffer_object",
     "GL_ARB_draw_buffers", "GL_ARB_draw_instanced", "GL_ARB_instanced_arrays", "GL_ARB_draw_elements_base_vertex", "GL_ARB_sampler_objects", "GL_ARB_sync", "GL_ARB_occlusion_query", "GL_ARB_occlusion_query2",
-    "GL_ARB_timer_query", "GL_ARB_blend_func_extended", "GL_ARB_texture_swizzle", "GL_EXT_texture_swizzle", "GL_ARB_texture_multisample", "GL_ARB_point_sprite", "GL_ARB_seamless_cube_map", "GL_ARB_explicit_attrib_location", "GL_ARB_vertex_type_2_10_10_10_rev", "GL_ARB_depth_clamp", "GL_EXT_texture_mirror_clamp"};
-constexpr int extension_count = sizeof extensions / sizeof *extensions;
+    "GL_ARB_timer_query", "GL_ARB_blend_func_extended", "GL_ARB_texture_swizzle", "GL_EXT_texture_swizzle", "GL_ARB_texture_multisample", "GL_ARB_point_sprite", "GL_ARB_seamless_cube_map", "GL_ARB_explicit_attrib_location", "GL_ARB_explicit_uniform_location", "GL_ARB_compute_shader", "GL_ARB_shader_storage_buffer_object", "GL_ARB_shader_image_load_store", "GL_ARB_shader_image_size", "GL_ARB_shader_atomic_counters",
+    "GL_ARB_shading_language_420pack", "GL_ARB_shading_language_packing", "GL_ARB_shader_bit_encoding", "GL_ARB_gpu_shader5", "GL_ARB_texture_gather", "GL_ARB_texture_query_levels", "GL_ARB_texture_query_lod", "GL_ARB_draw_indirect", "GL_ARB_multi_draw_indirect",
+    "GL_ARB_base_instance", "GL_ARB_shader_draw_parameters", "GL_ARB_draw_buffers_blend", "GL_ARB_viewport_array", "GL_ARB_fragment_layer_viewport", "GL_ARB_clip_control", "GL_ARB_texture_view", "GL_ARB_stencil_texturing", "GL_ARB_texture_buffer_range",
+    "GL_ARB_texture_storage_multisample", "GL_ARB_texture_cube_map_array", "GL_ARB_copy_image", "GL_ARB_clear_buffer_object", "GL_ARB_program_interface_query", "GL_ARB_vertex_attrib_binding", "GL_ARB_framebuffer_no_attachments", "GL_ARB_invalidate_subdata",
+    "GL_ARB_ES2_compatibility", "GL_ARB_arrays_of_arrays", "GL_ARB_map_buffer_alignment", "GL_KHR_debug", "GL_ARB_vertex_type_2_10_10_10_rev", "GL_ARB_depth_clamp", "GL_EXT_texture_mirror_clamp",
+    "GL_ARB_buffer_storage" /* the last: see below */};
+// Lasting maps cost something, and are said to be there only where the newest was asked for.
+int extension_count(const Context& c) { return int(sizeof extensions / sizeof *extensions) - (c.major > 3 ? 0 : 1); }
 
 const GLubyte* APIENTRY GetString(GLenum what) {
     NEED(c) nullptr;
     static const std::string name = Device::get()->name + " (Direct3D 11)";
-    static const std::string all = [] { std::string s; for (auto e : extensions) s += s.empty() ? "" : " ", s += e; return s; }();
+    static const std::string both[2] = {[&] { std::string s; for (int i = 0; i < int(sizeof extensions / sizeof *extensions) - 1; ++i) s += i ? " " : "", s += extensions[i]; return s; }(), both[0] + " " + extensions[sizeof extensions / sizeof *extensions - 1]};
+    const std::string& all = both[c->major > 3];
     const char* s = nullptr;
     switch (what) {
     case GL_VENDOR: s = "PocketNT"; break;
     case GL_RENDERER: s = name.c_str(); break;
-    case GL_VERSION: s = "3.3.0 PocketNT"; break;
-    case GL_SHADING_LANGUAGE_VERSION: s = "3.30 PocketNT"; break;
+    case GL_VERSION: s = c->major > 3 ? "4.3.0 PocketNT" : "3.3.0 PocketNT"; break;
+    case GL_SHADING_LANGUAGE_VERSION: s = c->major > 3 ? "4.30 PocketNT" : "3.30 PocketNT"; break;
     case GL_EXTENSIONS: if (c->core) c->fail(GL_INVALID_ENUM); else s = all.c_str(); break;
     default: c->fail(GL_INVALID_ENUM);
     }
@@ -104,8 +120,56 @@ int value(Context& c, GLenum what, double* v) {
     case GL_DEPTH_CLEAR_VALUE: return *v = c.clear_depth, 1;
     case GL_STENCIL_CLEAR_VALUE: return *v = c.clear_stencil, 1;
     case GL_DEPTH_WRITEMASK: return *v = c.depth_mask, 1;
-    case GL_MAJOR_VERSION: return *v = 3, 1;
-    case GL_MINOR_VERSION: return *v = 3, 1;
+    case GL_MAJOR_VERSION: return *v = c.major, 1;
+    case GL_MINOR_VERSION: return *v = c.minor, 1;
+    case GL_MAX_COMPUTE_UNIFORM_BLOCKS: return *v = 12, 1;
+    case GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS: return *v = 16, 1;
+    case GL_MAX_COMPUTE_UNIFORM_COMPONENTS: return *v = 16384, 1;
+    case GL_MAX_COMBINED_COMPUTE_UNIFORM_COMPONENTS: return *v = 16384 + 12 * 16384, 1;
+    case GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS: return *v = 1024, 1;
+    case GL_MAX_COMPUTE_SHARED_MEMORY_SIZE: return *v = 32768, 1;
+    case GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS: case GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS: case GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS: case GL_MAX_GEOMETRY_SHADER_STORAGE_BLOCKS: return *v = 16, 1;
+    case GL_MAX_TESS_CONTROL_SHADER_STORAGE_BLOCKS: case GL_MAX_TESS_EVALUATION_SHADER_STORAGE_BLOCKS: case GL_MAX_PATCH_VERTICES: case GL_MAX_TESS_GEN_LEVEL: return *v = 0, 1;
+    case GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS: case GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS: return *v = 36, 1;
+    case GL_MAX_SHADER_STORAGE_BLOCK_SIZE: return *v = 1 << 27, 1;
+    case GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT: case GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT: return *v = 256, 1;
+    case GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES: return *v = 64, 1;
+    case GL_MAX_IMAGE_UNITS: case GL_MAX_COMPUTE_IMAGE_UNIFORMS: case GL_MAX_FRAGMENT_IMAGE_UNIFORMS: case GL_MAX_VERTEX_IMAGE_UNIFORMS: case GL_MAX_COMBINED_IMAGE_UNIFORMS: return *v = 8, 1;
+    case GL_MAX_GEOMETRY_IMAGE_UNIFORMS: case GL_MAX_TESS_CONTROL_IMAGE_UNIFORMS: case GL_MAX_TESS_EVALUATION_IMAGE_UNIFORMS: case GL_MAX_IMAGE_SAMPLES: return *v = 0, 1;
+    case GL_MAX_ATOMIC_COUNTER_BUFFER_BINDINGS: case GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS: case GL_MAX_FRAGMENT_ATOMIC_COUNTER_BUFFERS: case GL_MAX_COMBINED_ATOMIC_COUNTER_BUFFERS: return *v = 8, 1;
+    case GL_MAX_COMPUTE_ATOMIC_COUNTERS: case GL_MAX_FRAGMENT_ATOMIC_COUNTERS: case GL_MAX_COMBINED_ATOMIC_COUNTERS: return *v = 1024, 1;
+    case GL_MAX_ATOMIC_COUNTER_BUFFER_SIZE: return *v = 4096, 1;
+    case GL_MAX_VIEWPORTS: return *v = 16, 1;
+    case GL_VIEWPORT_BOUNDS_RANGE: return v[0] = -32768, v[1] = 32767, 2;
+    case GL_VIEWPORT_SUBPIXEL_BITS: return *v = 8, 1;
+    case GL_LAYER_PROVOKING_VERTEX: case GL_VIEWPORT_INDEX_PROVOKING_VERTEX: return *v = GL_LAST_VERTEX_CONVENTION, 1;
+    case GL_MAX_UNIFORM_LOCATIONS: return *v = 1024, 1;
+    case GL_MAX_VERTEX_ATTRIB_BINDINGS: return *v = 16, 1;
+    case GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET: return *v = 2047, 1;
+    case GL_MAX_FRAMEBUFFER_WIDTH: case GL_MAX_FRAMEBUFFER_HEIGHT: return *v = 16384, 1;
+    case GL_MAX_FRAMEBUFFER_LAYERS: return *v = 2048, 1;
+    case GL_MAX_FRAMEBUFFER_SAMPLES: return *v = 4, 1;
+    case GL_MAX_ELEMENT_INDEX: return *v = 4294967295., 1;
+    case GL_MAX_VERTEX_UNIFORM_VECTORS: case GL_MAX_FRAGMENT_UNIFORM_VECTORS: return *v = 4096, 1;
+    case GL_MAX_VARYING_VECTORS: return *v = 16, 1;
+    case GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET: return *v = -8, 1;
+    case GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET: return *v = 7, 1;
+    case GL_MAX_GEOMETRY_SHADER_INVOCATIONS: return *v = 32, 1;
+    case GL_MAX_VERTEX_STREAMS: return *v = 1, 1;
+    case GL_MIN_FRAGMENT_INTERPOLATION_OFFSET: return *v = -0.5, 1;
+    case GL_MAX_FRAGMENT_INTERPOLATION_OFFSET: return *v = 0.4375, 1;
+    case GL_MAX_DEBUG_MESSAGE_LENGTH: return *v = 1024, 1;
+    case GL_MAX_DEBUG_LOGGED_MESSAGES: case GL_MAX_DEBUG_GROUP_STACK_DEPTH: return *v = 64, 1;
+    case GL_MAX_LABEL_LENGTH: return *v = 256, 1;
+    case GL_DEBUG_LOGGED_MESSAGES: return *v = 0, 1;
+    case GL_DEBUG_GROUP_STACK_DEPTH: return *v = 1, 1;
+    case GL_CLIP_ORIGIN: return *v = c.upper_left ? GL_UPPER_LEFT : GL_LOWER_LEFT, 1;
+    case GL_CLIP_DEPTH_MODE: return *v = c.zero_to_one ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE, 1;
+    case GL_SHADER_COMPILER: return *v = 1, 1;
+    case GL_NUM_SHADING_LANGUAGE_VERSIONS: return *v = 0, 1;
+    case GL_SHADER_STORAGE_BUFFER_BINDING: return *v = name_of(c, c.bound[GL_SHADER_STORAGE_BUFFER]), 1;
+    case GL_DRAW_INDIRECT_BUFFER_BINDING: return *v = name_of(c, c.bound[GL_DRAW_INDIRECT_BUFFER]), 1;
+    case GL_DISPATCH_INDIRECT_BUFFER_BINDING: return *v = name_of(c, c.bound[GL_DISPATCH_INDIRECT_BUFFER]), 1;
     case GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS: return *v = 16, 1;
     case GL_MAX_GEOMETRY_UNIFORM_BLOCKS: return *v = 12, 1;
     case GL_MAX_GEOMETRY_UNIFORM_COMPONENTS: return *v = 16384, 1;
@@ -124,7 +188,7 @@ int value(Context& c, GLenum what, double* v) {
     case GL_POINT_FADE_THRESHOLD_SIZE: return *v = 1, 1;
     case GL_POINT_SPRITE_COORD_ORIGIN: return *v = GL_UPPER_LEFT, 1;
     case GL_PRIMITIVE_RESTART_INDEX: return *v = c.restart, 1;
-    case GL_NUM_EXTENSIONS: return *v = extension_count, 1;
+    case GL_NUM_EXTENSIONS: return *v = extension_count(c), 1;
     case GL_CURRENT_PROGRAM: return *v = c.program_name, 1;
     case GL_VERTEX_ARRAY_BINDING: return *v = c.array_name, 1;
     case GL_MAX_VERTEX_ATTRIBS: case GL_MAX_TEXTURE_IMAGE_UNITS: case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS: return *v = 16, 1;
@@ -224,9 +288,9 @@ void APIENTRY GetBooleanv(GLenum what, GLboolean* to) {
     for (int i = 0; i < n; ++i) to[i] = v[i] != 0;
 }
 
-void APIENTRY BlendFuncSeparate(GLenum s, GLenum d, GLenum sa, GLenum da) { NEED(c); c->blend_src = s, c->blend_dst = d, c->blend_src_alpha = sa, c->blend_dst_alpha = da; }
+void APIENTRY BlendFuncSeparate(GLenum s, GLenum d, GLenum sa, GLenum da) { NEED(c); c->blend_src = s, c->blend_dst = d, c->blend_src_alpha = sa, c->blend_dst_alpha = da; for (auto& b : c->blends) b.src = s, b.dst = d, b.src_alpha = sa, b.dst_alpha = da; }
 void APIENTRY BlendFunc(GLenum s, GLenum d) { BlendFuncSeparate(s, d, s, d); }
-void APIENTRY BlendEquationSeparate(GLenum a, GLenum b) { NEED(c); c->blend_op = a, c->blend_op_alpha = b; }
+void APIENTRY BlendEquationSeparate(GLenum a, GLenum b) { NEED(c); c->blend_op = a, c->blend_op_alpha = b; for (auto& e : c->blends) e.op = a, e.op_alpha = b; }
 void APIENTRY BlendEquation(GLenum a) { BlendEquationSeparate(a, a); }
 void APIENTRY BlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { NEED(c); c->blend_color[0] = r, c->blend_color[1] = g, c->blend_color[2] = b, c->blend_color[3] = a; }
 void APIENTRY DepthFunc(GLenum f) { NEED(c); c->depth_func = f; }
@@ -256,7 +320,7 @@ void APIENTRY Hint(GLenum, GLenum) {}
 void APIENTRY PrimitiveRestartIndex(GLuint v) { NEED(c); c->restart = v; }
 const GLubyte* APIENTRY GetStringi(GLenum what, GLuint i) {
     NEED(c) nullptr;
-    if (what != GL_EXTENSIONS || i >= GLuint(extension_count)) return c->fail(what == GL_EXTENSIONS ? GL_INVALID_VALUE : GL_INVALID_ENUM), nullptr;
+    if (what != GL_EXTENSIONS || i >= GLuint(extension_count(*c))) return c->fail(what == GL_EXTENSIONS ? GL_INVALID_VALUE : GL_INVALID_ENUM), nullptr;
     return reinterpret_cast<const GLubyte*>(extensions[i]);
 }
 void APIENTRY GetInteger64v(GLenum what, GLint64* to) { get(what, to); }
@@ -268,6 +332,19 @@ void APIENTRY GetIntegeri_v(GLenum what, GLuint i, GLint* to) {
     else if (what == GL_TRANSFORM_FEEDBACK_BUFFER_BINDING && i < 4) *to = GLint(name_of(*c, c->feedback_ranges[i].buffer));
     else if (what == GL_TRANSFORM_FEEDBACK_BUFFER_START && i < 4) *to = GLint(c->feedback_ranges[i].offset);
     else if (what == GL_TRANSFORM_FEEDBACK_BUFFER_SIZE && i < 4) *to = GLint(c->feedback_ranges[i].size);
+    else if (what == GL_SHADER_STORAGE_BUFFER_BINDING && i < 36) *to = GLint(name_of(*c, c->storage_ranges[i].buffer));
+    else if (what == GL_SHADER_STORAGE_BUFFER_START && i < 36) *to = GLint(c->storage_ranges[i].offset);
+    else if (what == GL_SHADER_STORAGE_BUFFER_SIZE && i < 36) *to = GLint(c->storage_ranges[i].size);
+    else if (what == GL_ATOMIC_COUNTER_BUFFER_BINDING && i < 8) *to = GLint(name_of(*c, c->counter_ranges[i].buffer));
+    else if (what == GL_MAX_COMPUTE_WORK_GROUP_COUNT && i < 3) *to = 65535;
+    else if (what == GL_MAX_COMPUTE_WORK_GROUP_SIZE && i < 3) *to = i < 2 ? 1024 : 64;
+    else if (what == GL_IMAGE_BINDING_NAME && i < 8) *to = GLint(c->images[i].name);
+    else if (what == GL_IMAGE_BINDING_LEVEL && i < 8) *to = c->images[i].level;
+    else if (what == GL_IMAGE_BINDING_LAYERED && i < 8) *to = c->images[i].layer < 0;
+    else if (what == GL_IMAGE_BINDING_LAYER && i < 8) *to = std::max(c->images[i].layer, 0);
+    else if (what == GL_IMAGE_BINDING_ACCESS && i < 8) *to = GLint(c->images[i].access);
+    else if (what == GL_IMAGE_BINDING_FORMAT && i < 8) *to = c->images[i].f ? GLint(c->images[i].f->internal) : GL_R8;
+    else if ((what == GL_VIEWPORT || what == GL_SCISSOR_BOX) && i < 16) for (int k = 0; k < 4; ++k) to[k] = what == GL_VIEWPORT ? c->many_ports ? GLint(c->ports[i].at[k]) : c->viewport[k] : c->many_ports ? c->ports[i].cut[k] : c->scissor[k];
     else c->fail(GL_INVALID_ENUM);
 }
 void APIENTRY GetInteger64i_v(GLenum what, GLuint i, GLint64* to) { GLint v = 0; GetIntegeri_v(what, i, &v), *to = v; }
@@ -324,7 +401,7 @@ const Entry state_functions[] = {
 PROC find(const char* name) {
     static const std::map<std::string, PROC> all = [] {
         std::map<std::string, PROC> m;
-        for (const Entry* e : {state_functions, object_functions, program_functions, draw_functions, texture_functions, framebuffer_functions, query_functions, old_functions})
+        for (const Entry* e : {state_functions, object_functions, program_functions, draw_functions, texture_functions, framebuffer_functions, query_functions, old_functions, later_functions})
             for (; e->name; ++e) m[e->name] = e->f;
         return m;
     }();

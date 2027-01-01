@@ -607,6 +607,7 @@ final class ExternalOutput {
             float scale = updateDst();
             if (dst.isEmpty()) return;
             Link.draw(canvas, b, dst, paint);
+            if (session.link() != null) session.link().drawDirect(canvas, dst.left, dst.top, dst.width() / b.getWidth(), dst.height() / b.getHeight(), paint);
             if (!composing.isEmpty()) drawComposing(canvas, scale);
             drawCursor(canvas, b);
         }

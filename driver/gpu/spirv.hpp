@@ -57,7 +57,7 @@ enum Glsl : u32 {
     NClamp = 81,
 };
 
-inline u32 g_spirv = 0x00010500;  // the version written: 1.4 for a GPU before Vulkan 1.2
+inline u32 g_spirv = 0x00010500;  // the version written: 1.4 or 1.3 for a GPU before Vulkan 1.2
 
 class Module {
 public:
@@ -102,7 +102,7 @@ public:
         u32 p = pointer(s, t), r = id();
         if (init) put(types_, OpVariable, {p, r, s, init});
         else put(types_, OpVariable, {p, r, s});
-        interface_.push_back(r);
+        if (g_spirv >= 0x00010400 || s == Input || s == Output) interface_.push_back(r);  // older ones name only what goes in and out
         return r;
     }
     void decorate(u32 target, u32 what, std::initializer_list<u32> a = {}) {

@@ -269,6 +269,7 @@
     <string name="gpu_next_start">يسري من التشغيل القادم لويندوز</string>
     <string name="bar_mouse">الفأرة</string>
     <string name="bar_capture">الفأرة ولوحة اللمس لنظام Windows فقط</string>
+    <string name="bar_keys">لوحة المفاتيح الفعلية لنظام Windows فقط</string>
     <string name="capture_on">إيماءات الأصابع الثلاثة والأربعة على لوحة اللمس وحواف الشاشة أصبحت لنظام Windows. المس الشاشة أو زر القائمة في شريط المهام لاستعادة المؤشر.</string>
     <string name="capture_off">عادت الفأرة مشتركة مع Android.</string>
     <string name="mouse_left">يسار</string>

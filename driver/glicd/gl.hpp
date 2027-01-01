@@ -92,11 +92,33 @@ struct Buffer {
     GLbitfield mapped = 0;                // how; 0: not
     size_t map_at = 0, map_size = 0;
     Com<ID3D11Buffer> gpu;
+    bool storage = false;                 // made so that shaders can write to it
+    bool newer = false;                   // the GPU has written what is not here yet; then nothing is dirty
+    std::map<std::pair<ULONGLONG, ULONGLONG>, Com<ID3D11View>> views;  // of parts, for shaders: place and size, kind
     void touch(size_t from, size_t to) {
         if (dirty_from == dirty_to) dirty_from = from, dirty_to = to;
         else dirty_from = std::min(dirty_from, from), dirty_to = std::max(dirty_to, to);
     }
-    ID3D11Buffer* on_gpu(Device& d);
+    ID3D11Buffer* on_gpu(Device& d, bool for_storage = false);
+    void here(Device& d);                 // before anybody looks at `data`
+    void given(Device& d);                // after something was put into `data`
+    void lose() { gpu.reset(), views.clear(), twin.reset(), twin_view.reset(), storage = newer = false; }
+    // A part as bytes, or with a format as values: to be read (ID3D11ShaderResourceView) or written.
+    ID3D11View* part(Device& d, size_t at, size_t size, DXGI_FORMAT f, int bytes, bool write);
+    // The part as it is now, for a shader that reads it here while it writes to the same buffer there: Direct3D has a buffer for one of both.
+    ID3D11View* as_it_was(Device& d, size_t at, size_t size);
+    // GL_ARB_buffer_storage: mapped while it is used. The program's pointer is into `data`, so what it has written there is looked for when
+    // the buffer is used (against `sent`), and what the GPU has written comes when the program has waited for the GPU.
+    GLbitfield flags = 0;                 // of glBufferStorage
+    bool fixed = false;                   // was made with it
+    std::vector<u_char> sent;
+    void look();
+    void stays(bool on);                  // mapped for as long as it likes
+    static void arrived(Device& d);
+    ~Buffer() { if (mapped & 0x40) stays(false); }
+    Com<ID3D11Buffer> twin;
+    Com<ID3D11ShaderResourceView> twin_view;
+    size_t twin_size = 0;
 };
 
 struct ShaderObject {
@@ -114,12 +136,14 @@ struct Program {
     bool linked = false, deleted = false;
     std::string log;
     glsl::Linked l;
-    struct Location { int leaf = -1, sampler = -1, element = 0; };
+    struct Location { int leaf = -1, sampler = -1, element = 0, image = -1; };
     std::vector<Location> locations;
-    std::vector<int> leaf_at, sampler_at; // the first location of each
+    std::vector<int> leaf_at, sampler_at, image_at; // the first location of each
     std::vector<u_char> uniforms;
     std::vector<int> units;               // of each register for pictures
-    std::vector<int> block_binding;
+    std::vector<int> block_binding, buffer_binding, image_units;  // image_units: of each image, arrays one after the other
+    Com<ID3D11ComputeShader> compute, compute_turned;  // the second one turns textures' parts
+    bool asks_draw = false;               // for the numbers of the draw
     bool dirty = true;
     struct Shaders { Com<ID3D11VertexShader> vertex; Com<ID3D11GeometryShader> geometry, capture; Com<ID3D11PixelShader> fragment; Com<ID3DBlob> last; } shaders[2];  // the second ones turn textures' parts
     Com<ID3D11GeometryShader> wide[2];    // for points and lines
@@ -148,9 +172,12 @@ struct Attribute {
     GLuint divisor = 0;
     const u_char* pointer = nullptr;      // in the buffer, or without one in memory
     std::shared_ptr<Buffer> buffer;
+    int from = -1;                        // which of the array's buffers, when it was given apart from them
+    GLuint offset = 0;
 };
 struct VertexArray {
     Attribute a[16];
+    struct From { std::shared_ptr<Buffer> buffer; size_t offset = 0; int stride = 16; GLuint divisor = 0; } from[16];
     std::shared_ptr<Buffer> elements;
 };
 
@@ -185,14 +212,20 @@ struct Texture {                     // or a renderbuffer
     u_int present = 0;               // levels that have been given
     int base = 0, max = 1000;
     bool fixed = false;              // glTexStorage
+    bool written = false, recast = false;  // shaders can write to it; views can have another format
+    bool stencil = false;            // the stencil is looked at, not the depth
+    std::shared_ptr<Texture> origin; // glTextureView: whose pictures they are, and from which on
+    int from_level = 0, from_layer = 0;
     GLenum swizzle[4] = {GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA};
     Sampling s;
     Com<ID3D11Resource> gpu;
     std::shared_ptr<Buffer> buffer;  // GL_TEXTURE_BUFFER: what is looked at
+    size_t buffer_at = 0, buffer_size = 0;  // 0: all
     ID3D11Buffer* seen = nullptr;    // the view is of this one
     std::map<ULONGLONG, Com<ID3D11ShaderResourceView>> views;
     std::map<ULONGLONG, Com<ID3D11RenderTargetView>> targets;
     std::map<ULONGLONG, Com<ID3D11DepthStencilView>> depths;
+    std::map<ULONGLONG, Com<ID3D11View>> images;
 
     int width(int l) const { return std::max(1, w >> l); }
     int height(int l) const { return target == GL_TEXTURE_1D_ARRAY ? h : std::max(1, h >> l); }
@@ -200,6 +233,10 @@ struct Texture {                     // or a renderbuffer
     int layers() const { return target == GL_TEXTURE_CUBE_MAP ? 6 : target == GL_TEXTURE_1D_ARRAY ? h : target == GL_TEXTURE_3D ? 1 : d; }
     int all_levels() const;
     bool make(Device& d, const TextureFormat* f, int w, int h, int depth, int levels, int samples = 1);
+    void sync();                     // with the origin
+    UINT sub(int level, int layer) const { const int stride = origin ? origin->levels : levels; return UINT(target == GL_TEXTURE_3D ? from_level + level : from_level + level + (from_layer + layer) * stride); }
+    bool remake(Device& d, bool write, bool other_formats);                     // with the same pictures
+    ID3D11View* image(Device& d, int level, int layer, const TextureFormat* as, bool write);  // for a shader's image
     ID3D11ShaderResourceView* view(Device& d);                                  // for shaders
     ID3D11ShaderResourceView* view(Device& d, int level, int layer);            // of one picture, as 2D
     ID3D11RenderTargetView* draw_on(Device& d, int level, int layer, bool srgb);  // layer -1: all
@@ -216,6 +253,7 @@ struct Attachment { std::shared_ptr<Texture> t; GLuint name = 0; bool renderbuff
 struct Framebuffer {
     Attachment color[8], depth, stencil;
     GLenum draw[8] = {GL_COLOR_ATTACHMENT0}, read = GL_COLOR_ATTACHMENT0;
+    int w = 0, h = 0, layers = 0, samples = 0;  // without attachments
 };
 struct Targets { ID3D11RenderTargetView* color[8] = {}; UINT count = 0; ID3D11DepthStencilView* depth = nullptr; int w = 0, h = 0; };
 Targets drawn_on(Context& c, Device& d);
@@ -305,8 +343,14 @@ struct Draw {
     int first = 0, count = 0, base = 0, instances = 1;
     const void* at = nullptr;         // indices
     GLenum type = 0;                  // of the indices; 0: none
+    u_int instance = 0;               // the first one
+    int number = 0;                   // among the draws of one call
+    Buffer* args = nullptr;           // the GPU knows how many of what, from here on
+    size_t args_at = 0;
+    const std::vector<Draw>* rest = nullptr;  // more of the same kind
 };
 void draw(const Draw& w);
+void dispatch(UINT x, UINT y, UINT z, Buffer* args, size_t at);
 void old_uniforms(Context& c, Program& p);                 // what a program asks for by OpenGL's own names
 std::shared_ptr<Program> old_program(Context& c);          // for the state there is; the lock is held
 void old_select(Context& c, const Draw& w);
@@ -336,6 +380,7 @@ struct Feedback {                     // what comes out of the vertices is kept
     Com<ID3D11Buffer> to[4];
 };
 enum Widen { kPoints, kLines, kNothing };
+ID3D11ComputeShader* compute_of(Device& d, Program& p, bool swizzled);
 Program::Shaders* shaders_of(Device& d, Program& p, bool swizzled);       // null: they cannot be made
 ID3D11GeometryShader* widening(Device& d, Program& p, Widen what);
 ID3D11GeometryShader* capturing(Device& d, Program& p, bool swizzled);
@@ -343,7 +388,7 @@ bool begin_capture(Context& c, Device& d);                                // bef
 
 struct Context {
     int format = 0;
-    int major = 1, minor = 1;
+    int major = 3, minor = 3;             // what it says it is: more only for whoever has asked for it
     bool core = false;
     HDC dc = nullptr;
     std::shared_ptr<Surface> surface;
@@ -367,7 +412,15 @@ struct Context {
     std::shared_ptr<Program> program;
     GLuint program_name = 0;
     union Value { float f[4]; int i[4]; } attribute[16];  // where no array is on
-    Range uniform_ranges[36], feedback_ranges[4];
+    Range uniform_ranges[36], feedback_ranges[4], storage_ranges[36], counter_ranges[8];
+    struct Image { std::shared_ptr<Texture> t; GLuint name = 0; int level = 0, layer = -1; GLenum access = GL_READ_ONLY; const TextureFormat* f = nullptr; } images[8];
+    struct Port { float at[4]; int cut[4]; double range[2]; bool cuts; } ports[16] = {};
+    bool many_ports = false;                                      // more than the first one matter
+    struct Blend { GLenum src, dst, src_alpha, dst_alpha, op, op_alpha; } blends[8];
+    bool blends_apart = false;
+    bool upper_left = false, zero_to_one = false;                 // glClipControl
+    GLDEBUGPROC debug = nullptr;
+    const void* debug_user = nullptr;
     Feedback feedback;
     GLbitfield sample_mask = ~0u;
     float point_size = 1, line_width = 1;
@@ -395,17 +448,24 @@ struct Context {
     float offset_factor = 0, offset_units = 0;
     GLuint restart = ~0u;
 
-    Context() { on[GL_DITHER] = on[GL_MULTISAMPLE] = true; std::fill_n(&color_mask[0][0], 32, true); for (auto& v : attribute) v = {{0, 0, 0, 1}}; attribute[2] = {{0, 0, 1, 1}}, attribute[3] = {{1, 1, 1, 1}}; }
+    Context() { std::fill_n(blends, 8, Blend{GL_ONE, GL_ZERO, GL_ONE, GL_ZERO, GL_FUNC_ADD, GL_FUNC_ADD}); on[GL_DITHER] = on[GL_MULTISAMPLE] = true; std::fill_n(&color_mask[0][0], 32, true); for (auto& v : attribute) v = {{0, 0, 0, 1}}; attribute[2] = {{0, 0, 1, 1}}, attribute[3] = {{1, 1, 1, 1}}; }
     void fail(GLenum e) { if (error == GL_NO_ERROR) error = e; }
     bool enabled(GLenum what) const { auto i = on.find(what); return i != on.end() && i->second; }
 };
 Context* current();
 
 struct Entry { const char* name; PROC f; };
-extern const Entry state_functions[], object_functions[], program_functions[], draw_functions[], texture_functions[], framebuffer_functions[], query_functions[], old_functions[];
+extern const Entry state_functions[], object_functions[], program_functions[], draw_functions[], texture_functions[], framebuffer_functions[], query_functions[], old_functions[], later_functions[];
 PROC find(const char* name);  // a function that is there: "glClear"
 
-Com<ID3DBlob> compile(const std::string& text, const char* entry, const char* kind, std::string* errors);
+void compile(Com<ID3DBlob>& made, const std::string& text, const char* entry, const char* kind, std::string* errors);
+// Inside each file only: as ARM64EC, clang names the bridge from x64 of a function that returns an object like that of one that returns a pointer,
+// the linker keeps one of them, and x64 programs then lost the first argument of glMapBufferRange.
+static inline Com<ID3DBlob> compile(const std::string& text, const char* entry, const char* kind, std::string* errors) {
+    Com<ID3DBlob> made;
+    compile(made, text, entry, kind, errors);
+    return made;
+}
 void forget(Device& d);       // other things have been set in Direct3D's context
 // A function whose call goes into a display list while one is made.
 template <auto F> struct Listed;

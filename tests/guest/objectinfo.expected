@@ -1,0 +1,19 @@
+name, 0 bytes: 0, error 122, needed 16, written 0
+name, 4 bytes: 0, error 122, needed 16, written 0
+name, 15 bytes: 0, error 122, needed 16, written 0
+name, 16 bytes: 1, error 55, needed 16, written 16
+name, 17 bytes: 1, error 55, needed 16, written 16
+name without a buffer, 256 bytes: 0, error 998, needed 30583, written 0
+type, 0 bytes: 0, error 122, needed 16, written 0
+type, 256 bytes: 1, error 55, needed 16, written 16
+flags, 11 bytes: 0, error 122, needed 12, written 0
+flags, 12 bytes: 1, error 55, needed 12, written 12
+made, name, 0 bytes: 0, error 122, needed 16, written 0
+made, name, 256 bytes: 1, error 55, needed 16, written 16
+input, 0 bytes: 0, error 122, needed 4, written 0
+input, 4 bytes: 1, error 55, needed 4, written 4
+station, type, 0 bytes: 0, error 122, needed 28, written 0
+station, input, 4 bytes: 0, error 1, needed 0, written 0
+one that is not shown gets input: 0
+the one with the input: Default 1
+[exit 0]
