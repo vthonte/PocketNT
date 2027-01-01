@@ -100,6 +100,30 @@ int present_user() {
             continue;
         }
         result = inform(user);
+        if (SUCCEEDED(result)) {
+            // Start CoreMessagingRegistrar, sihost.exe, and ShellAppRuntime.exe so packaged apps (like Settings) can activate.
+            if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+                if (SC_HANDLE svc = OpenServiceW(scm, L"CoreMessagingRegistrar", SERVICE_START)) {
+                    StartServiceW(svc, 0, nullptr);
+                    CloseServiceHandle(svc);
+                }
+                CloseServiceHandle(scm);
+            }
+            BYTE buf[256] = {};
+            DWORD len = 0;
+            if (GetTokenInformation(user, TokenUser, buf, sizeof(buf), &len)) {
+                auto launch_si = reinterpret_cast<HRESULT(WINAPI *)(PSID)>(find(L"usermgrcli.dll", "UMgrLaunchShellInfrastructureHost"));
+                if (launch_si) launch_si(reinterpret_cast<TOKEN_USER *>(buf)->User.Sid);
+            }
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            wchar_t rt_cmd[] = L"C:\\Windows\\System32\\ShellAppRuntime.exe";
+            if (CreateProcessAsUserW(user, rt_cmd, rt_cmd, nullptr, nullptr, FALSE, 0, nullptr, L"C:\\Windows\\System32", &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
         CloseHandle(user);
     }
     if (FAILED(result)) report(L"the User Manager does not take the user", result);

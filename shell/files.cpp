@@ -333,6 +333,32 @@ int background(const wchar_t *file) {
     return SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, path.data(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) ? 0 : 1;
 }
 
+static bool launch_modern_settings() {
+    static const CLSID kClsidAam = {0x45BA127D, 0x10A8, 0x46EA, {0x8A, 0xB7, 0x56, 0xEA, 0x90, 0x78, 0x94, 0x3C}};
+    static const IID kIidAam = {0x2E941141, 0x7F97, 0x4756, {0xBA, 0x1D, 0x9D, 0xEC, 0xDE, 0x89, 0x4A, 0x3D}};
+    static const IID kIidCf = {0x00000001, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+    HMODULE mod = LoadLibraryW(L"C:\\Windows\\System32\\twinui.appcore.dll");
+    if (!mod) return false;
+    using PfnDgco = HRESULT(WINAPI *)(REFCLSID, REFIID, void **);
+    auto dgco = reinterpret_cast<PfnDgco>(GetProcAddress(mod, "DllGetClassObject"));
+    if (!dgco) return false;
+    IClassFactory *cf = nullptr;
+    HRESULT hr = dgco(kClsidAam, kIidCf, reinterpret_cast<void **>(&cf));
+    if (FAILED(hr) || !cf) return false;
+    IApplicationActivationManager *aam = nullptr;
+    hr = cf->CreateInstance(nullptr, kIidAam, reinterpret_cast<void **>(&aam));
+    bool ok = false;
+    if (SUCCEEDED(hr) && aam) {
+        DWORD pid = 0;
+        hr = aam->ActivateApplication(L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+                                      nullptr, AO_NONE, &pid);
+        ok = SUCCEEDED(hr);
+        aam->Release();
+    }
+    cf->Release();
+    return ok;
+}
+
 int settings(const wchar_t *uri) {
     // By how the page's name begins. "" is the menu of the app: it has the size of what is on the screen.
     static const struct { const wchar_t *page, *file, *args; } kPages[] = {
@@ -347,6 +373,10 @@ int settings(const wchar_t *uri) {
     const wchar_t *page = StrChrW(uri, L':');
     page = page ? page + 1 : L"";
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (!*page && launch_modern_settings()) {
+        CoUninitialize();
+        return 0;
+    }
     const wchar_t *file = L"control.exe", *args = L"";
     for (const auto &p : kPages)
         if (!StrCmpNIW(page, p.page, lstrlenW(p.page))) {
