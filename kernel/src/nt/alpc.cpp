@@ -30,6 +30,29 @@
 
 namespace pn {
 
+std::atomic<u64> g_dbg_tid{0};
+void dbg_log_tid(const char* tag, Call& c, const char* extra) {
+    static std::atomic<int> n{0};
+    if (!c.th || c.th->tid != g_dbg_tid.load(std::memory_order_relaxed)) return;
+    if (n.fetch_add(1, std::memory_order_relaxed) >= 40) return;
+    std::string stk;
+#ifndef __x86_64__
+    u64 fp = c.x(29), lr = c.x(30);
+    char fb[32];
+    std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)lr);
+    stk += fb;
+    for (int i = 0; i < 12 && fp >= 0x10000 && (fp & 7) == 0; ++i) {
+        u64 next = *gp<u64>(fp), ret = *gp<u64>(fp + 8);
+        if (!ret) break;
+        std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)ret);
+        stk += fb;
+        if (next <= fp || next - fp > 0x100000) break;
+        fp = next;
+    }
+#endif
+    PN_INFO("[dbg-%s] tid=%llu %s stk: %s", tag, (unsigned long long)c.th->tid, extra ? extra : "", stk.c_str());
+}
+
 using namespace win32k;
 using ke::Cell;
 using ke::Guard;
@@ -200,6 +223,8 @@ void deliver(AlpcMessage* m) {
     }
     Port* p = queue_port(m);
     if (!p || !p->cell) {  // nobody is there
+        PN_INFO("[alpc-drop] to_srv=%d id=%x type=%x len=%zu client=%llu", m->to_server, m->id, m->type, m->data.size(),
+                (unsigned long long)(m->client ? m->client->pid : 0));
         if (m->waited[!m->to_server]) m->failed = true;
         else destroy(m);
         return;
@@ -758,6 +783,76 @@ NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id) {
     m->arrived = false;
     trace("sends to", p, m->id, m->type, m->data.size());
     if (flags & ALPC_MSGFLG_SYNC_REQUEST) wait_id = m->id;
+    {
+        static int role = -1;
+        static std::atomic<int> ss_n{0};
+        if (role < 0) {
+            const auto& ip = process().image_path;
+            role = (ip.find(u"sihost") != std::u16string::npos) ? 1
+                 : (ip.find(u"ShellAppRuntime") != std::u16string::npos) ? 2
+                 : (ip.find(u"SystemSettings") != std::u16string::npos) ? 3 : 0;
+        }
+        Port* cp = p->connection ? p->connection : p;
+        const std::string pname = cp && cp->cell ? narrow(str(cp->cell->name)) : "?";
+        const bool is_coreui = pname.find("CoreUI") != std::string::npos;
+        const bool is_cmr = pname.find("CoreMessagingRegistrar") != std::string::npos;
+        const bool is_cmr_interesting = is_cmr && (id == 0 || m->id >= 0x6000) &&
+            (m->data.size() != 148 && m->data.size() != 88 && m->data.size() != 96 && m->data.size() != 80);
+        if ((role && ss_n < 400 && (is_coreui || is_cmr) && !is_cmr) ||
+            (is_cmr && (is_cmr_interesting || (role && (m->data.size() >= 240 || (role == 3 && m->id >= 0x5000)) && ss_n < 400)))) {
+            if (!is_cmr_interesting) ss_n++;
+            u32 w0 = 0, w1 = 0, w2 = 0;
+            if (is_cmr && m->data.size() >= pm::Size + 0x34) std::memcpy(&w0, m->data.data() + pm::Size + 0x28, 4);
+            if (is_cmr && m->data.size() >= pm::Size + 0x38) std::memcpy(&w1, m->data.data() + pm::Size + 0x2c, 4);
+            if (is_cmr && m->data.size() >= pm::Size + 0x3c) std::memcpy(&w2, m->data.data() + pm::Size + 0x30, 4);
+            std::string tag;
+            if (is_cmr && m->data.size() >= pm::Size + 0x38) {
+                for (size_t off = pm::Size; off + 16 < m->data.size(); off += 2) {
+                    if (m->data[off] == 'S' && m->data[off+1] == 0 && m->data[off+2] == 'y' && m->data[off+3] == 0 &&
+                        m->data[off+4] == 's' && m->data[off+5] == 0) {
+                        for (size_t k = off; k + 1 < m->data.size() && tag.size() < 80; k += 2) {
+                            u16 ch = m->data[k] | (m->data[k+1] << 8);
+                            if (ch < 32 || ch > 126) break;
+                            tag.push_back((char)ch);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (is_cmr && (tag.find("ApplicationActivation") != std::string::npos || tag.find("WindowManagement") != std::string::npos ||
+                           (!role && m->id >= 0x8000) || (role == 3 && m->id >= 0x5000) || w1 == 0x1a0000 || w1 == 0x1d0000)) {
+                std::string hx;
+                for (size_t k = pm::Size + 0x28; k + 4 <= m->data.size() && k < pm::Size + 0x90; k += 4) {
+                    u32 v = 0; std::memcpy(&v, m->data.data() + k, 4);
+                    char buf[12]; std::snprintf(buf, sizeof(buf), "%x ", v); hx += buf;
+                }
+                PN_INFO("[cmr] r=%d %s k=%d id=%x o=%x f=%x t=%x cli=%llu len=%zu %s|%s",
+                        role, (flags & ALPC_MSGFLG_SYNC_REQUEST) ? "S" : "A", (int)p->kind, m->id, id, flags, m->type,
+                        (unsigned long long)(p->kind == Port::Server && p->peer ? p->peer->tid : p->tid),
+                        m->data.size(), hx.c_str(), tag.c_str());
+            } else if (!is_cmr) {
+                std::string hx;
+                if (m->data.size() >= pm::Size + 8) {
+                    for (size_t k = pm::Size; k + 4 <= m->data.size() && k < pm::Size + 0x30; k += 4) {
+                        u32 v = 0; std::memcpy(&v, m->data.data() + k, 4);
+                        char buf[12]; std::snprintf(buf, sizeof(buf), "%x ", v); hx += buf;
+                    }
+                }
+                PN_INFO("[cui] r=%d %s k=%d id=%x tid=%llu o=%x f=%x t=%x srv=%llu len=%zu vw=%llx att=%zu p=%s |%s",
+                        role, (flags & ALPC_MSGFLG_SYNC_REQUEST) ? "S" : "A", (int)p->kind, m->id,
+                        (unsigned long long)m->tid, id, flags, m->type,
+                        (unsigned long long)(cp ? cp->pid : 0), m->data.size(),
+                        (unsigned long long)o.view, o.attached.size(),
+                        pname.substr(pname.size() > 14 ? pname.size() - 14 : 0).c_str(), hx.c_str());
+            }
+        }
+        if (role == 3 && !is_cmr && !is_coreui && ss_n < 150 && m->id >= 0x1e00) {
+            ss_n++;
+            PN_INFO("[ss-alpc] %s id=%x o=%x srv=%llu len=%zu p=%s",
+                    (flags & ALPC_MSGFLG_SYNC_REQUEST) ? "S" : "A", m->id, id,
+                    (unsigned long long)(cp ? cp->pid : 0), m->data.size(), pname.c_str());
+        }
+    }
     // What the program sent now has its identity.
     message_id(send, short_message(flags)) = m->id;
     // Its context too: rpcrt4 cancels an asynchronous call by it, and waits until it is there.
@@ -1005,6 +1100,16 @@ NTSTATUS connect(Call& c, u64 out, const std::u16string& name, u64 port_attrs, u
             PN_INFO("[port] %s not found", narrow(name).c_str());
             return st::OBJECT_NAME_NOT_FOUND;
         }
+        if (name.find(u"CoreUI") != std::u16string::npos || name.find(u"Window") != std::u16string::npos ||
+            name.find(u"Nav") != std::u16string::npos ||
+            ((process().image_path.find(u"sihost") != std::u16string::npos ||
+              process().image_path.find(u"SystemSettings") != std::u16string::npos ||
+              process().image_path.find(u"ShellAppRuntime") != std::u16string::npos) &&
+             name.find(u"epmapper") == std::u16string::npos)) {
+            PN_INFO("[alpc] connect %s from pid=%llu tid=%llu -> srv=%llu", narrow(name).c_str(),
+                    (unsigned long long)process().pid, (unsigned long long)(c.th ? c.th->tid : 0),
+                    (unsigned long long)cell->port->pid);
+        }
         p = shm_new<Port>();
         p->kind = Port::Client;
         p->connection = cell->port;
@@ -1179,6 +1284,7 @@ NTSYS(NtAlpcCreatePort) {
     Port* p = shm_new<Port>();
     p->pid = process().pid;
     p->server_session = process().session;
+    p->token = token_state(process_token().get());
     if (u64 a = c.arg(2)) {
         p->flags = *gp<u32>(a);
         p->max_message = *gp<u64>(a + 0x10);
@@ -1305,6 +1411,23 @@ NTSYS(NtAlpcSendWaitReceivePort) {
     u64 room = len_ptr ? *gp<u64>(len_ptr) : 0xFFFF;
     Incoming in;
     NTSTATUS result = st::SUCCESS;
+    u8 req_snap[256] = {};
+    u32 req_snap_len = 0;
+    if (wait_id && c.arg(2)) {
+        u16 total = *gp<u16>(c.arg(2) + pm::TotalLength);
+        req_snap_len = std::min<u32>(total, sizeof(req_snap));
+        std::memcpy(req_snap, gp<void>(c.arg(2)), req_snap_len);
+    }
+    auto wait_t0 = wait_id ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (c.th && c.th->tid == g_dbg_tid.load(std::memory_order_relaxed)) {
+        Port* cp = p->connection ? p->connection : p;
+        char ebuf[192];
+        std::snprintf(ebuf, sizeof(ebuf), "wid=%u k=%d fl=%x to=%lld arr=%u ans=%u t0=%u t1=%u q=%zu p=%s",
+                      wait_id, (int)p->kind, flags, (long long)(c.arg(7) ? *gp<i64>(c.arg(7)) : 0),
+                      p->arrivals, p->answers, p->taken[0], p->taken[1], p->queue.size(),
+                      cp && cp->cell ? narrow(str(cp->cell->name)).c_str() : "?");
+        dbg_log_tid("alpc", c, ebuf);
+    }
     s = wait_until(c, c.arg(7), flags & ALPC_MSGFLG_WAIT_ALERTABLE, [&] {
         AlpcMessage* m = nullptr;
         if (wait_id) {
@@ -1346,7 +1469,58 @@ NTSYS(NtAlpcSendWaitReceivePort) {
         take(m, in);
         return true;
     });
+    if (wait_id) {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_t0).count();
+        Port* cp = p->connection ? p->connection : p;
+        const std::string pname = cp && cp->cell ? narrow(str(cp->cell->name)) : "?";
+        static int is_sihost_r = -1;
+        static std::atomic<int> sh_rep_n{0};
+        if (is_sihost_r < 0) is_sihost_r = (process().image_path.find(u"sihost") != std::u16string::npos) ? 1 : 0;
+        const bool dump_umpo = false;
+        if (dump_umpo) sh_rep_n++;
+        if (ms >= 2000 || dump_umpo) {
+            PN_INFO("[%s] wait_id=%x port=%s srv=%llu ctid=%llu rtid=%llu waited=%lldms s=%x res=%x req_len=%u rep_len=%zu",
+                    dump_umpo ? "alpc-umpo" : "alpc-slow", wait_id, pname.c_str(), (unsigned long long)(cp ? cp->pid : 0),
+                    (unsigned long long)(c.th ? c.th->tid : 0), (unsigned long long)in.tid, (long long)ms, s, result,
+                    req_snap_len, in.data.size());
+            std::string hreq, hrep;
+            char tmp[16];
+            for (u32 i = 0; i + 4 <= std::min<u32>(req_snap_len, dump_umpo ? 128 : 256); i += 4) {
+                u32 v; std::memcpy(&v, req_snap + i, 4);
+                std::snprintf(tmp, sizeof(tmp), "%08x ", v); hreq += tmp;
+            }
+            for (size_t i = 0; i + 4 <= std::min<size_t>(in.data.size(), dump_umpo ? 128 : 160); i += 4) {
+                u32 v; std::memcpy(&v, in.data.data() + i, 4);
+                std::snprintf(tmp, sizeof(tmp), "%08x ", v); hrep += tmp;
+            }
+            if (!hreq.empty()) PN_INFO("[%s] req: %s", dump_umpo ? "alpc-umpo" : "alpc-slow", hreq.c_str());
+            if (!hrep.empty()) PN_INFO("[%s] rep: %s", dump_umpo ? "alpc-umpo" : "alpc-slow", hrep.c_str());
+#ifndef __x86_64__
+            if (ms >= 2000) {
+                std::string stk;
+                u64 fp = c.x(29), lr = c.x(30);
+                char fb[32];
+                std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)lr);
+                stk += fb;
+                for (int i = 0; i < 16 && fp >= 0x10000 && (fp & 7) == 0; ++i) {
+                    u64 next = *gp<u64>(fp), ret = *gp<u64>(fp + 8);
+                    if (!ret) break;
+                    std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)ret);
+                    stk += fb;
+                    if (next <= fp || next - fp > 0x100000) break;
+                    fp = next;
+                }
+                PN_INFO("[alpc-slow] stk: %s", stk.c_str());
+            }
+#endif
+        }
+    }
     if (s != st::SUCCESS) {
+        if (s != st::TIMEOUT && s != st::USER_APC) {
+            Port* cp = p->connection ? p->connection : p;
+            PN_INFO("[alpc-err] s=%x wait_id=%x k=%d port=%s", s, wait_id, (int)p->kind,
+                    cp && cp->cell ? narrow(str(cp->cell->name)).c_str() : "?");
+        }
         if (wait_id && s != st::USER_APC) {  // gave up: the answer will be dropped
             std::lock_guard lk(wait_mutex());
             Guard g;
@@ -1354,8 +1528,55 @@ NTSYS(NtAlpcSendWaitReceivePort) {
         }
         return s;
     }
-    if (result != st::SUCCESS) return result;
+    if (result != st::SUCCESS) {
+        Port* cp = p->connection ? p->connection : p;
+        PN_INFO("[alpc-err] res=%x wait_id=%x k=%d port=%s", result, wait_id, (int)p->kind,
+                cp && cp->cell ? narrow(str(cp->cell->name)).c_str() : "?");
+        return result;
+    }
     give(p, in, recv, c.arg(6), short_message(flags));
+    {
+        static int role_rx = -1;
+        static std::atomic<int> rx_n{0};
+        if (role_rx < 0) {
+            const auto& ip = process().image_path;
+            role_rx = (ip.find(u"sihost") != std::u16string::npos) ? 1
+                    : (ip.find(u"ShellAppRuntime") != std::u16string::npos) ? 2
+                    : (ip.find(u"SystemSettings") != std::u16string::npos) ? 3 : 0;
+        }
+        Port* cp = p->connection ? p->connection : p;
+        const std::string pname = cp && cp->cell ? narrow(str(cp->cell->name)) : "?";
+        const bool is_cmr_rx = pname.find("CoreMessagingRegistrar") != std::string::npos;
+        if (role_rx && rx_n < 400 && (pname.find("CoreUI") != std::string::npos || is_cmr_rx)) {
+            rx_n++;
+            u32 av = c.arg(6) ? *gp<u32>(c.arg(6) + 4) : 0;
+            u32 op = 0;
+            if (is_cmr_rx && in.data.size() >= pm::Size + 0x2c)
+                std::memcpy(&op, in.data.data() + pm::Size + 0x24, 4);
+            std::string hx;
+            const bool dump160 = (role_rx == 1 && is_cmr_rx && in.data.size() == 160);
+            if (!is_cmr_rx || (in.data.size() == 96 && in.id >= 0x5000) || dump160) {
+                const size_t lim = dump160 ? in.data.size() : (pm::Size + 0x38);
+                for (size_t k = pm::Size; k + 4 <= in.data.size() && k < lim; k += 4) {
+                    u32 v = 0; std::memcpy(&v, in.data.data() + k, 4);
+                    char buf[12]; std::snprintf(buf, sizeof(buf), "%x ", v); hx += buf;
+                }
+            }
+            if (dump160 && c.th) {
+                g_dbg_tid.store(c.th->tid, std::memory_order_relaxed);
+                u16 mt = 0; if (in.data.size() >= 6) std::memcpy(&mt, in.data.data() + 4, 2);
+                char ebuf[160];
+                std::snprintf(ebuf, sizeof(ebuf), "cmr160 t=%x arr=%u ans=%u seq=%u q=%zu",
+                              mt, p->arrivals, p->answers, in.sequence, p->queue.size());
+                dbg_log_tid("160-rx", c, ebuf);
+            }
+            PN_INFO("[cui-rx] r=%d k=%d id=%x tid=%llu from=%llu len=%zu av=%x op=%x vw=%llx att=%zu p=%s |%s",
+                    role_rx, (int)p->kind, in.id, (unsigned long long)(c.th ? c.th->tid : 0),
+                    (unsigned long long)in.pid, in.data.size(),
+                    av, op, (unsigned long long)in.view, in.attached.size(),
+                    is_cmr_rx ? "CMR" : pname.substr(pname.size() > 14 ? pname.size() - 14 : 0).c_str(), hx.c_str());
+        }
+    }
     return st::SUCCESS;
 }
 
@@ -1452,10 +1673,53 @@ NTSYS(NtAlpcQueryInformation) {
             *gp<u32>(info) = p ? p->flags : 0;
             // How many messages came, the answers to synchronous requests too. rpcrt4 and umpdc free what they have for a
             // port once they have seen as many.
-            *gp<u32>(info + 4) = p ? p->arrivals + p->answers : po->announced;
+            u32 seq_out = p ? p->arrivals + p->answers : po->announced;
+            *gp<u32>(info + 4) = seq_out;
             *gp<u64>(info + 8) = p ? p->context : 0;
             if (ret) *ret = 0x10;
+            if (c.th && c.th->tid == g_dbg_tid.load(std::memory_order_relaxed)) {
+                char ebuf[128];
+                std::snprintf(ebuf, sizeof(ebuf), "seq=%u arr=%u ans=%u fl=%x",
+                              seq_out, p ? p->arrivals : 0, p ? p->answers : 0, p ? p->flags : 0);
+                dbg_log_tid("qinfo0", c, ebuf);
+            }
             return st::SUCCESS;
+        }
+        case 3: {  // AlpcConnectedSIDInformation (q: in SID): verify the connected peer matches the expected SID
+            if (!po || !info || len < 8) return st::INVALID_PARAMETER;
+            u64 token = system_token_state();
+            if (po->port) {
+                Guard g;
+                if (po->port->kind == Port::Client && po->port->connection) token = po->port->connection->token;
+                else if (po->port->peer) token = po->port->peer->token;
+                else token = po->port->token;
+            }
+            u8 sid[32];
+            const Account acct = make_token(token)->account;
+            const u32 n = write_account_sid(reinterpret_cast<u64>(sid), acct);
+            if (!AddressSpace::get().readable(info, len)) return st::ACCESS_VIOLATION;
+            const Port* named = po->port ? (po->port->connection ? po->port->connection : po->port) : nullptr;
+            const std::string pname = named && named->cell ? narrow(str(named->cell->name)) : "";
+            const u32 sub0 = len >= 12 ? *gp<u32>(info + 8) : 0;
+            const u32 sub_last = len >= 12 ? *gp<u32>(info + len - 4) : 0;
+            if (len == n && std::memcmp(gp<void>(info), sid, n) == 0) {
+                PN_INFO("[alpc] qinfo(3) port=%s kind=%d len=%u sub=%u..%u peer_acct=%d -> OK",
+                        pname.c_str(), po->port ? static_cast<int>(po->port->kind) : -1, len, sub0, sub_last,
+                        static_cast<int>(acct));
+                return st::SUCCESS;
+            }
+            // LocalService (S-1-5-19) and NetworkService (S-1-5-20) services run under Account::System in PocketNT.
+            if (acct == Account::System && len == 12 && std::memcmp(gp<void>(info), sid, 8) == 0 &&
+                (*gp<u32>(info + 8) == 19 || *gp<u32>(info + 8) == 20)) {
+                PN_INFO("[alpc] qinfo(3) port=%s kind=%d len=%u sub=%u peer_acct=%d -> OK(svc)",
+                        pname.c_str(), po->port ? static_cast<int>(po->port->kind) : -1, len, sub0,
+                        static_cast<int>(acct));
+                return st::SUCCESS;
+            }
+            PN_INFO("[alpc] qinfo(3) port=%s kind=%d len=%u sub=%u..%u peer_acct=%d -> MISMATCH",
+                    pname.c_str(), po->port ? static_cast<int>(po->port->kind) : -1, len, sub0, sub_last,
+                    static_cast<int>(acct));
+            return 0xC00002A0;  // STATUS_SERVER_SID_MISMATCH
         }
         case 12: {  // AlpcServerSessionInformation {SessionId, ProcessId}
             if (len < 8 || !po) return st::INFO_LENGTH_MISMATCH;

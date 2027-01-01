@@ -130,6 +130,21 @@ void set_priority_class(int pid, u8 cls) {
     for (int tid : host_thread_ids(pid)) setpriority(PRIO_PROCESS, static_cast<id_t>(tid), cls == 1 ? kNiceIdle : cls == 5 ? kNiceBelow : 0);
 }
 
+static NTSTATUS query_telemetry_id(const Process& p, u64 buf, u32 len, u32* ret) {
+    struct {
+        u32 HeaderSize, ProcessId;
+        u64 ProcessStartKey, CreateTime, CreateInterruptTime, CreateUnbiasedInterruptTime;
+        u64 ProcessSequenceNumber, Flags, DepStatus, Timestamp;
+        u64 pad[3];
+    } ti{};
+    static_assert(sizeof(ti) == 0x60);
+    ti.HeaderSize = sizeof(ti);
+    ti.ProcessId = static_cast<u32>(p.pid);
+    ti.ProcessStartKey = p.pid;
+    ti.ProcessSequenceNumber = p.pid;
+    return put_fixed(buf, len, ret, ti);
+}
+
 static NTSTATUS query_remote_process(Process& p, u32 cls, u64 buf, u32 len, u32* ret) {
     std::unique_lock lk(wait_mutex());
     u32 status = p.status();
@@ -180,7 +195,22 @@ static NTSTATUS query_remote_process(Process& p, u32 cls, u64 buf, u32 len, u32*
         case 0x31: return put_fixed<u64>(buf, len, ret, 0);  // ProcessConsoleHostProcess
         case 0x4B: return put_fixed<u32>(buf, len, ret, 0);  // ProcessSubsystemInformation: SubsystemInformationTypeWin32
         case 0x5C: return put_fixed<u32>(buf, len, ret, 0);  // ProcessUptimeInformation-ish (matches self)
+        case 0x24: return put_fixed<u32>(buf, len, ret, static_cast<u32>(p.pid * 0x9E3779B1u));  // ProcessCookie
         case 0x3D: return put_fixed<u8>(buf, len, ret, p.cell ? p.cell->protection : 0);
+        case 0x40: return query_telemetry_id(p, buf, len, ret);
+        case 0x41: {  // ProcessCommitReleaseInformation: 16B (v1/v2) or 32B (v3); keep Version in [0..4)
+            if (len < 16) return st::INFO_LENGTH_MISMATCH;
+            u32 n = len >= 32 ? 32u : 16u;
+            std::memset(gp<void>(buf + 4), 0, n - 4);
+            if (ret) *ret = n;
+            return st::SUCCESS;
+        }
+        case 0x45: {  // ProcessJobMemoryInformation: 5 x u64 (40 bytes)
+            if (len < 40) return st::INFO_LENGTH_MISMATCH;
+            std::memset(gp<void>(buf), 0, 40);
+            if (ret) *ret = 40;
+            return st::SUCCESS;
+        }
         case 0x34: {
             if (len < 8) return st::INFO_LENGTH_MISMATCH;
             *gp<u32>(buf + 4) = 0;
@@ -188,7 +218,7 @@ static NTSTATUS query_remote_process(Process& p, u32 cls, u64 buf, u32 len, u32*
             return st::SUCCESS;
         }
     }
-    PN_INFO("[process] NtQueryInformationProcess class 0x%x on a child not supported", cls);
+    PN_INFO("[process] NtQueryInformationProcess class 0x%x (len=%u) on a child not supported", cls, len);
     return st::INVALID_INFO_CLASS;
 }
 
@@ -344,6 +374,7 @@ NTSYS(NtQueryInformationProcess) {
             return st::SUCCESS;
         }
         case 0x3D: return put_fixed<u8>(buf, len, ret, p.protection);  // ProcessProtectionInformation
+        case 0x40: return query_telemetry_id(p, buf, len, ret);       // ProcessTelemetryIdInformation
         case 0x3C: {  // ProcessCommandLineInformation
             u64 pp = *gp<u64>(p.peb + 0x20);
             return put_ustring_info(buf, len, ret, read_ustr(pp + 0x70));
@@ -737,7 +768,7 @@ NTSYS(NtTerminateProcess) {
     static std::atomic<u32> ends_with{0};
     if (h == 0) ends_with = status;
     else if (status == 0xC000004B && h == ~0ull) status = ends_with;
-    if (status >= 0xC0000000u) {
+    if (status >= 0x80000000u) {
         // A process that ends on an error: where it decided to.
         logf("[process] terminating with 0x%x from%s", status, cpu_callers(c.uc, 16).c_str());
     }
@@ -751,6 +782,8 @@ NTSYS(NtTerminateProcess) {
         win32k::UserGuard user;
         std::lock_guard lk(wait_mutex());
         if (rp->exit_status == st::PENDING) {
+            PN_INFO("[process] remote NtTerminateProcess pid=%llu status=0x%x from%s",
+                    (unsigned long long)rp->pid, status, cpu_callers(c.uc, 8).c_str());
             rp->exit_status = status;  // the reaper sees the socket close and keeps this status
             ke::Guard g;
             if (rp->cell && rp->cell->exit_status == st::PENDING) rp->cell->exit_status = status;

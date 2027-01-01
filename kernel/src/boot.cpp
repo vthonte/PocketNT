@@ -923,6 +923,33 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     *gp<u64>(pp + upp::CurrentDirectoryHandle) = hcwd;
     put_ustr(pp + upp::DllPath, pool, spec.dll_path);
     put_ustr(pp + upp::ImagePathName, pool, image_dos);
+    // Packaged app: expose registered machine.pckgdep (ARI8) via UPP+0x400, mark PEB.IsPackagedProcess,
+    // and attach package identity to the process token's shared Logon record so rpcss/brokers see it too.
+    if (const PackageInfo& pkg = package_info(); !pkg.full.empty()) {
+        set_token_package(pkg);
+        if (proc.cell) {
+            ke::Guard g;
+            proc.cell->token = token_state(process_token().get());
+        }
+        ResolvedPath dp;
+        const std::u16string dep_nt = u"\\??\\C:\\ProgramData\\Microsoft\\Windows\\AppRepository\\Packages\\" + pkg.full + u"\\machine.pckgdep";
+        struct stat ds;
+        if (nt_success(resolve_nt_path(dep_nt, dp, &ds)) && dp.exists && ds.st_size >= 16 && ds.st_size <= 0x100000) {
+            const int dfd = open(dp.host.c_str(), O_RDONLY);
+            if (dfd >= 0) {
+                std::vector<u8> buf(static_cast<size_t>(ds.st_size));
+                const ssize_t rn = read(dfd, buf.data(), buf.size());
+                close(dfd);
+                if (rn >= 16 && std::memcmp(buf.data(), "ARI8", 4) == 0) {
+                    const u64 dep = alloc_guest(align_up(static_cast<u64>(rn), 0x1000));
+                    std::memcpy(gp<void>(dep), buf.data(), static_cast<size_t>(rn));
+                    *gp<u64>(pp + 0x400) = dep;
+                    *gp<u8>(p + 3) |= 0x10;
+                    PN_INFO("[boot] mapped machine.pckgdep (%lld bytes) for %s", static_cast<long long>(rn), narrow(pkg.full).c_str());
+                }
+            }
+        }
+    }
     put_ustr(pp + upp::CommandLine, pool, cmdline);
     put_ustr(pp + upp::WindowTitle, pool, spec.title.empty() ? image_dos : spec.title);
     put_ustr(pp + upp::DesktopInfo, pool, spec.desktop.empty() ? u"WinSta0\\Default" : spec.desktop);

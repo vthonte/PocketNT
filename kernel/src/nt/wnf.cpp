@@ -103,13 +103,15 @@ NTSYS(NtSetWnfProcessNotificationEvent) {
 
 NTSTATUS wnf_publish(u64 name, const u8* data, u32 size, const u32* stamp) {
     bool self = false;
+    u32 new_stamp = 0;
+    int matched = 0, no_evt = 0;
     {
         Shared& sh = shared();
         ke::Guard g;
         WnfState& state = sh.states[name];
         if (stamp && *stamp != state.stamp) return st::UNSUCCESSFUL;
         state.data.assign(data, data + size);
-        ++state.stamp;
+        new_stamp = ++state.stamp;
         PN_TRACE("    state %llx: %u bytes, change %u", (unsigned long long)name, size, state.stamp);
 
         auto live = ke::processes();
@@ -117,10 +119,11 @@ NTSTATUS wnf_publish(u64 name, const u8* data, u32 size, const u32* stamp) {
             return std::none_of(live.begin(), live.end(), [&](ke::Cell* p) { return p->pid == s.pid; });
         });
         for (ke::Cell* p : live) {
-            if (!p->wnf_event) continue;
-            if (std::none_of(sh.subscriptions.begin(), sh.subscriptions.end(),
-                             [&](const Subscription& s) { return s.pid == p->pid && s.name == name && pending(sh, s); }))
-                continue;
+            const bool want = std::any_of(sh.subscriptions.begin(), sh.subscriptions.end(),
+                                          [&](const Subscription& s) { return s.pid == p->pid && s.name == name && pending(sh, s); });
+            if (!want) continue;
+            if (!p->wnf_event) { no_evt++; continue; }
+            matched++;
             if (p->host_pid == getpid()) {
                 self = true;
             } else {
@@ -128,6 +131,16 @@ NTSTATUS wnf_publish(u64 name, const u8* data, u32 size, const u32* stamp) {
                 ke::changed(p->wnf_event);
             }
         }
+    }
+    if ((name >> 32) == 0x41c64e6dull && (size >= 16 || name == 0x41c64e6da3a1d845ull)) {
+        std::string hx;
+        char b[16];
+        for (u32 i = 0; i + 4 <= std::min<u32>(size, 64); i += 4) {
+            u32 v; std::memcpy(&v, data + i, 4);
+            std::snprintf(b, sizeof(b), "%08x ", v); hx += b;
+        }
+        PN_INFO("[wnf] pub %llx stamp=%u sz=%u matched=%d no_evt=%d self=%d data=%s",
+                (unsigned long long)name, new_stamp, size, matched, no_evt, (int)self, hx.c_str());
     }
     if (self) notify_self();
     return st::SUCCESS;
@@ -200,6 +213,9 @@ NTSYS(NtQueryWnfStateNameInformation) {
     bool any = false, waiting = false;
     for (const Subscription& s : sh.subscriptions)
         if (s.name == name) any = true, waiting |= pending(sh, s);
+    if ((name >> 32) == 0x41c64e6dull) {
+        PN_INFO("[wnf] qinfo %llx cls=%u any=%d wait=%d", (unsigned long long)name, c.arg32(1), (int)any, (int)waiting);
+    }
     switch (c.arg32(1)) {
         case 0: *gp<u32>(c.arg(3)) = sh.states.count(name) || any; return st::SUCCESS;
         case 1: *gp<u32>(c.arg(3)) = any; return st::SUCCESS;
@@ -211,6 +227,7 @@ NTSYS(NtQueryWnfStateNameInformation) {
 // NtSubscribeWnfStateChange(name, seen stamp, events, id*). Once per process and name; again to change it.
 NTSYS(NtSubscribeWnfStateChange) {
     u64 name = *gp<u64>(c.arg(0)), pid = static_cast<u64>(getpid()) * 8;
+    u32 seen = c.arg32(1), events = c.arg32(2);
     bool now;
     {
         Shared& sh = shared();
@@ -221,11 +238,14 @@ NTSYS(NtSubscribeWnfStateChange) {
             sh.subscriptions.push_back({sh.next_id++, name, pid, 0, 0});
             it = std::prev(sh.subscriptions.end());
         }
-        it->seen = c.arg32(1);
-        it->events = c.arg32(2);
+        it->seen = seen;
+        it->events = events;
         if (c.arg(3)) *gp<u64>(c.arg(3)) = it->id;
         now = pending(sh, *it);
         PN_TRACE("    subscribes to %llx after change %u, events 0x%x", (unsigned long long)name, it->seen, it->events);
+    }
+    if ((name >> 32) == 0x41c64e6dull || (events & ~1u)) {
+        PN_INFO("[wnf] sub %llx seen=%u events=0x%x now=%d", (unsigned long long)name, seen, events, (int)now);
     }
     if (now) notify_self();
     return st::SUCCESS;
@@ -260,6 +280,9 @@ NTSYS(NtGetCompleteWnfStateSubscription) {
         *d = {s.id, s.name, state.stamp, size, kDataAvailable, {}, sizeof(DeliveryDescriptor)};
         if (size) std::memcpy(d + 1, state.data.data(), size);
         s.seen = state.stamp;
+        if ((s.name >> 32) == 0x41c64e6dull) {
+            PN_INFO("[wnf] deliver %llx stamp=%u sz=%u", (unsigned long long)s.name, state.stamp, size);
+        }
         return st::SUCCESS;
     }
     return kNoMoreEntries;

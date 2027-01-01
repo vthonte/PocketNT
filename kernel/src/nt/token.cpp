@@ -1,6 +1,7 @@
 // Tokens, security descriptors and access checks.
 #include "token.hpp"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -11,6 +12,7 @@
 #include <mutex>
 
 #include "../boot.hpp"
+#include "../fs.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
 #include "../ke.hpp"
@@ -69,6 +71,11 @@ struct Group {
 struct Logon {
     u64 id;
     win32k::svector<Group> groups;
+    char16_t pkg_full[160] = {};
+    char16_t pkg_app[96] = {};
+    u64 pkg_flags = 0;
+    u64 pkg_host_id = 0;
+    bool has_pkg_host_id = false;
 };
 struct Logons {
     std::atomic<u64> user{0};  // the user's logon session, once lsass has made one
@@ -82,16 +89,28 @@ u64 users_logon() {
     return id ? id : 0x2D3A1;
 }
 const Logon* logon_of(const Token& t) { return t.logon ? logons().all[t.logon] : nullptr; }
-u32 add_logon(u64 id, const std::vector<Group>& g) {
+u32 add_logon(u64 id, const std::vector<Group>& g, const std::u16string& pkg_full = {}, const std::u16string& pkg_app = {},
+              u64 pkg_flags = 0, u64 pkg_host_id = 0, bool has_pkg_host_id = false) {
     ke::Guard lk;
     Logons& l = logons();
     u32 n = l.count;
     for (u32 i = 1; i < n; ++i)
-        if (l.all[i]->id == id && std::equal(g.begin(), g.end(), l.all[i]->groups.begin(), l.all[i]->groups.end())) return i;
+        if (l.all[i]->id == id && std::equal(g.begin(), g.end(), l.all[i]->groups.begin(), l.all[i]->groups.end()) &&
+            pkg_full == l.all[i]->pkg_full && pkg_app == l.all[i]->pkg_app &&
+            pkg_flags == l.all[i]->pkg_flags && pkg_host_id == l.all[i]->pkg_host_id &&
+            has_pkg_host_id == l.all[i]->has_pkg_host_id)
+            return i;
     if (n == std::size(l.all)) return 0;
     auto* r = win32k::shm_new<Logon>();
     r->id = id;
     r->groups.assign(g.begin(), g.end());
+    const size_t nf = std::min(pkg_full.size(), std::size(r->pkg_full) - 1);
+    const size_t na = std::min(pkg_app.size(), std::size(r->pkg_app) - 1);
+    std::memcpy(r->pkg_full, pkg_full.data(), nf * sizeof(char16_t));
+    std::memcpy(r->pkg_app, pkg_app.data(), na * sizeof(char16_t));
+    r->pkg_flags = pkg_flags;
+    r->pkg_host_id = pkg_host_id;
+    r->has_pkg_host_id = has_pkg_host_id;
     l.all[n] = r;
     l.count = n + 1;
     return n;
@@ -290,6 +309,9 @@ static void put_privileges(const Token& t, u64 at) {
     }
 }
 
+static NTSTATUS write_security_attributes(const Token& tok, const std::vector<std::u16string>* asked,
+                                          u64 to, u32 cap, u32* ret, bool not_found_when_empty);
+
 NTSYS(NtQueryInformationToken) {
     NTSTATUS s;
     auto t = token_of(c, c.arg(0), s);
@@ -389,6 +411,7 @@ NTSYS(NtQueryInformationToken) {
             return st::SUCCESS;
         }
         case 12: return put32(t->session);  // TokenSessionId
+        case 14: return put32(0);           // TokenSessionReference
         case 13: {  // TokenGroupsAndPrivileges
             auto g = shown_groups(*t);
             u32 n = static_cast<u32>(g.size()), privileges = static_cast<u32>(std::popcount(held(*t))), sids = 16 * n;
@@ -437,11 +460,14 @@ NTSYS(NtQueryInformationToken) {
             std::memset(gp<void>(buf), 0, 16);
             return st::SUCCESS;
         }
-        case 33: case 34: case 39: {  // claims of the user and the device, security attributes: none
+        case 33: case 34: {  // claims of the user and the device: none
             if (!need(16)) return st::BUFFER_TOO_SMALL;
             std::memset(gp<void>(buf), 0, 16);
             *gp<u16>(buf) = 1;
             return st::SUCCESS;
+        }
+        case 39: {  // TokenSecurityAttributes
+            return write_security_attributes(*t, nullptr, buf, len, ret, false);
         }
         case 41: {  // TokenProcessTrustLevel: who may write trust labels. Services that ask for protection have one.
             struct { u8 revision = 1, count = 2, authority[6] = {0, 0, 0, 0, 0, 19}; u32 type, level; } sid;
@@ -550,7 +576,27 @@ static NTSTATUS access_check(Call& c, u64 sd, u64 token, u32 desired, u64 map, u
     bool ok = (asked & ~allowed) == 0 && got != 0;
     *gp<u32>(granted) = ok ? got : 0;
     *gp<u32>(status) = ok ? 0 : 0xC0000022;
-    if (!ok) PN_INFO("[token] access check: asked %x, allowed %x, as account %d", asked, allowed, static_cast<int>(who->account));
+    if (!ok) {
+        std::string aces;
+        u16 control = *gp<u16>(sd + 2);
+        bool relative = control & 0x8000;
+        u64 dacl = relative ? (*gp<u32>(sd + 16) ? sd + *gp<u32>(sd + 16) : 0) : *gp<u64>(sd + 0x20);
+        if ((control & 4) && dacl) {
+            u64 ace = dacl + 8;
+            for (u32 n = *gp<u16>(dacl + 4); n--; ace += *gp<u16>(ace + 2)) {
+                u8 type = *gp<u8>(ace);
+                char b[64];
+                std::snprintf(b, sizeof(b), "%s%x:S-1-%u", aces.empty() ? "" : ",", *gp<u32>(ace + 4), *gp<u8>(ace + 15));
+                aces += b;
+                for (u32 k = 0; type < 2 && k < *gp<u8>(ace + 9) && k < 6; ++k) {
+                    std::snprintf(b, sizeof(b), "-%u", *gp<u32>(ace + 16 + 4 * k));
+                    aces += b;
+                }
+            }
+        }
+        PN_INFO("[token] access check: asked %x, allowed %x, as account %d lim=%d self=%llx aces=[%s]",
+                asked, allowed, static_cast<int>(who->account), who->limited ? 1 : 0, (unsigned long long)self, aces.c_str());
+    }
     return st::SUCCESS;
 }
 
@@ -705,44 +751,126 @@ NTSYS(NtAdjustPrivilegesToken) {
 
 NTSYS(NtAdjustGroupsToken) { return st::SUCCESS; }
 
-// The package that this program belongs to: the folder below WindowsApps that it is in has the package's full name,
-// Name_Version_Processor_Resource_Publisher. Empty: none.
-static const std::u16string& package_name() {
-    static const std::u16string name = [] {
+// The package that this program belongs to: either under WindowsApps\<full>\ or a folder carrying AppxManifest.xml
+// registered in AppRepository (e.g., inbox packages under C:\Windows\ImmersiveControlPanel or C:\Windows\SystemApps).
+static std::string xml_attr(const std::string& xml, const char* tag, const char* attr) {
+    const std::string open_tag = std::string("<") + tag + " ";
+    const size_t t = xml.find(open_tag);
+    if (t == std::string::npos) return {};
+    const size_t end = xml.find('>', t);
+    if (end == std::string::npos) return {};
+    const std::string key = std::string(" ") + attr + "=\"";
+    const size_t a = xml.find(key, t);
+    if (a == std::string::npos || a >= end) return {};
+    const size_t v = a + key.size(), ve = xml.find('"', v);
+    return ve != std::string::npos && ve <= end ? xml.substr(v, ve - v) : std::string();
+}
+const PackageInfo& package_info() {
+    static const PackageInfo info = []() -> PackageInfo {
         const std::u16string& path = process().image_path;
         const size_t at = upcase(path).find(u"\\WINDOWSAPPS\\");
-        if (at == std::u16string::npos) return std::u16string();
-        const std::u16string rest = path.substr(at + 13);
-        const std::u16string full = rest.substr(0, rest.find(u'\\'));
-        return full != rest && std::count(full.begin(), full.end(), u'_') == 4 ? full : std::u16string();
+        if (at != std::u16string::npos) {
+            const std::u16string rest = path.substr(at + 13);
+            const std::u16string full = rest.substr(0, rest.find(u'\\'));
+            if (full != rest && std::count(full.begin(), full.end(), u'_') == 4) return {full, u"App"};
+            return {};
+        }
+        const size_t slash = path.find_last_of(u'\\');
+        if (slash == std::u16string::npos) return {};
+        ResolvedPath mp;
+        if (!nt_success(resolve_nt_path(path.substr(0, slash) + u"\\AppxManifest.xml", mp)) || !mp.exists) return {};
+        const int fd = open(mp.host.c_str(), O_RDONLY);
+        if (fd < 0) return {};
+        char buf[16384];
+        const ssize_t n = read(fd, buf, sizeof buf);
+        close(fd);
+        if (n <= 0) return {};
+        const std::string xml(buf, static_cast<size_t>(n));
+        const std::string name = xml_attr(xml, "Identity", "Name"), ver = xml_attr(xml, "Identity", "Version");
+        if (name.empty() || ver.empty()) return {};
+        const std::string app_id = xml_attr(xml, "Application", "Id");
+        const std::u16string prefix = upcase(widen(name + "_" + ver + "_"));
+        ResolvedPath repo;
+        if (!nt_success(resolve_nt_path(u"\\??\\C:\\ProgramData\\Microsoft\\Windows\\AppRepository", repo)) || !repo.exists) return {};
+        DIR* dir = opendir(repo.host.c_str());
+        if (!dir) return {};
+        std::u16string full;
+        while (auto* ent = readdir(dir)) {
+            std::string fn = ent->d_name;
+            if (fn.size() <= 4 || strcasecmp(fn.c_str() + fn.size() - 4, ".xml") != 0) continue;
+            const std::u16string stem = widen(fn.substr(0, fn.size() - 4));
+            if (upcase(stem).rfind(prefix, 0) == 0 && std::count(stem.begin(), stem.end(), u'_') == 4) {
+                full = stem;
+                break;
+            }
+        }
+        closedir(dir);
+        if (full.empty()) return {};
+        PN_INFO("[token] package_info: %s -> %s (app %s)", narrow(path).c_str(), narrow(full).c_str(), app_id.c_str());
+        return {full, app_id.empty() ? u"App" : widen(app_id)};
     }();
-    return name;
+    return info;
 }
 
 // (TokenHandle, Attributes, NumberOfAttributes, Buffer, Length, ReturnLength), the answer is a TOKEN_SECURITY_ATTRIBUTES_INFORMATION.
 // The only attributes are those of a packaged program: WIN://SYSAPPID with the package's full name, the program's name in it and
 // the name of the package's family, and WIN://PKG with what kind of package it is.
-NTSYS(NtQuerySecurityAttributesToken) {
+void set_token_package(const PackageInfo& pkg) {
+    if (pkg.full.empty()) return;
+    std::lock_guard lk(g_mu);
+    if (!g_token) g_token = make_token(user_token_state());
+    u64 pkg_flags = 0, pkg_host_id = 0;
+    bool has_pkg_host_id = false;
+    std::u16string full = pkg.full, app = pkg.app;
+    if (const Logon* l = logon_of(*g_token)) {
+        if (l->pkg_full[0]) full = l->pkg_full;
+        if (l->pkg_app[0]) app = l->pkg_app;
+        pkg_flags = l->pkg_flags;
+        pkg_host_id = l->pkg_host_id;
+        has_pkg_host_id = l->has_pkg_host_id;
+    }
+    const auto g = groups_of(*g_token);
+    const u32 idx = add_logon(logon_id(*g_token), g, full, app, pkg_flags, pkg_host_id, has_pkg_host_id);
+    if (idx) g_token->logon = idx;
+}
+
+static NTSTATUS write_security_attributes(const Token& tok, const std::vector<std::u16string>* asked,
+                                          u64 to, u32 cap, u32* ret, bool not_found_when_empty) {
     struct Attribute {
         std::u16string name;
         std::vector<std::u16string> texts;
         u64 number;
     };
     std::vector<Attribute> all, found;
-    if (const std::u16string& full = package_name(); !full.empty()) {
-        all.push_back({u"WIN://SYSAPPID", {full, u"App", full.substr(0, full.find(u'_')) + full.substr(full.rfind(u'_'))}, 0});
-        all.push_back({u"WIN://PKG", {}, 3ull << 32 | 5});  // from the Store; a packaged program with full trust
+    if (const Logon* l = logon_of(tok)) {
+        if (l->pkg_full[0]) {
+            const std::u16string full(l->pkg_full);
+            const std::u16string app = l->pkg_app[0] ? std::u16string(l->pkg_app) : u"App";
+            all.push_back({u"WIN://SYSAPPID", {full, app, full.substr(0, full.find(u'_')) + full.substr(full.rfind(u'_'))}, 0});
+        }
+        if (l->pkg_full[0] || l->pkg_flags)
+            all.push_back({u"WIN://PKG", {}, l->pkg_flags ? l->pkg_flags : (3ull << 32 | 5)});  // Store full-trust package
+        if (l->has_pkg_host_id)
+            all.push_back({u"WIN://PKGHOSTID", {}, l->pkg_host_id});
     }
-    if (!c.arg32(2)) found = all;
-    for (u32 i = 0; i < c.arg32(2) && !all.empty(); ++i) {
-        const u64 at = c.arg(1) + 16 * i;
-        if (!AddressSpace::get().readable(at, 16)) return st::ACCESS_VIOLATION;
-        const u32 n = *gp<u16>(at);
-        const u64 text = *gp<u64>(at + 8);
-        if (n && !AddressSpace::get().readable(text, n)) return st::ACCESS_VIOLATION;
-        const std::u16string asked = upcase(std::u16string(gp<char16_t>(text), n / 2));
-        for (auto& a : all)
-            if (a.name == asked) found.push_back(a);
+    if (!asked || asked->empty()) found = all;
+    else {
+        for (const auto& name : *asked)
+            for (auto& a : all)
+                if (a.name == name) found.push_back(a);
+    }
+    if (found.empty()) {
+        if (not_found_when_empty) {
+            if (asked)
+                for (const auto& nm : *asked) PN_INFO("[token] security attr not found: %s", narrow(nm).c_str());
+            if (ret) *ret = 0;
+            return st::NOT_FOUND;
+        }
+        if (ret) *ret = 16;
+        if (cap < 16) return st::BUFFER_TOO_SMALL;
+        std::memset(gp<void>(to), 0, 16);
+        *gp<u16>(to) = 1;
+        return st::SUCCESS;
     }
     const u64 heads = 16, values = heads + 40 * found.size();  // {Version, Reserved, AttributeCount, Attribute pointer}
     u64 texts = values, n = values;
@@ -751,13 +879,11 @@ NTSYS(NtQuerySecurityAttributesToken) {
         texts += size, n += size + a.name.size() * 2;
         for (auto& t : a.texts) n += t.size() * 2;
     }
-    if (c.arg(5)) *gp<u32>(c.arg(5)) = u32(n);
-    if (c.arg32(4) < n) return st::BUFFER_TOO_SMALL;
-    const u64 to = c.arg(3);
+    if (ret) *ret = u32(n);
+    if (cap < n) return st::BUFFER_TOO_SMALL;
     std::memset(gp<void>(to), 0, n);
     *gp<u16>(to) = 1;
     *gp<u32>(to + 4) = u32(found.size());
-    if (found.empty()) return st::SUCCESS;
     *gp<u64>(to + 8) = to + heads;
     u64 text = to + texts, value = to + values;
     auto put = [&](u64 at, const std::u16string& v) {
@@ -779,6 +905,22 @@ NTSYS(NtQuerySecurityAttributesToken) {
     return st::SUCCESS;
 }
 
+NTSYS(NtQuerySecurityAttributesToken) {
+    NTSTATUS s;
+    auto tok = token_of(c, c.arg(0), s);
+    if (!tok) return s;
+    std::vector<std::u16string> asked;
+    for (u32 i = 0; i < c.arg32(2); ++i) {
+        const u64 at = c.arg(1) + 16 * i;
+        if (!AddressSpace::get().readable(at, 16)) return st::ACCESS_VIOLATION;
+        const u32 n = *gp<u16>(at);
+        const u64 text = *gp<u64>(at + 8);
+        if (n && !AddressSpace::get().readable(text, n)) return st::ACCESS_VIOLATION;
+        asked.push_back(upcase(std::u16string(gp<char16_t>(text), n / 2)));
+    }
+    return write_security_attributes(*tok, &asked, c.arg(3), c.arg32(4), out_ptr<u32>(c.arg(5)), true);
+}
+
 // (Token, Class, Information, Length)
 NTSYS(NtSetInformationToken) {
     NTSTATUS s;
@@ -798,6 +940,69 @@ NTSYS(NtSetInformationToken) {
         Group g;
         if (c.arg32(3) < 16 || !read_group(*gp<u64>(c.arg(2)), 0, g) || g.authority != 16 || g.count != 1) return st::INVALID_PARAMETER;
         if (g.subs[0] < integrity(*t)) t->trust = g.subs[0] < 0x1000 ? 3 : g.subs[0] < 0x2000 ? 2 : g.subs[0] < 0x3000 ? 1 : t->trust;
+    }
+    if (c.arg32(1) == 39) {  // TokenSecurityAttributes (TOKEN_SECURITY_ATTRIBUTES_AND_OPERATION_INFORMATION)
+        if (c.arg32(3) < 16 || !AddressSpace::get().readable(c.arg(2), 16)) return st::INFO_LENGTH_MISMATCH;
+        const u64 attrs = *gp<u64>(c.arg(2));
+        const u64 ops = *gp<u64>(c.arg(2) + 8);
+        if (attrs && AddressSpace::get().readable(attrs, 16)) {
+            const u32 count = *gp<u32>(attrs + 4);
+            const u64 arr = *gp<u64>(attrs + 8);
+            std::u16string pkg_full, pkg_app;
+            u64 pkg_flags = 0, pkg_host_id = 0;
+            bool has_pkg_host_id = false;
+            bool changed = false;
+            if (const Logon* l = logon_of(*t)) {
+                pkg_full = l->pkg_full;
+                pkg_app = l->pkg_app;
+                pkg_flags = l->pkg_flags;
+                pkg_host_id = l->pkg_host_id;
+                has_pkg_host_id = l->has_pkg_host_id;
+            }
+            for (u32 i = 0; i < count && arr && AddressSpace::get().readable(arr + 40 * i, 40); ++i) {
+                const u64 a = arr + 40 * i;
+                const u32 nlen = *gp<u16>(a);
+                const u64 nptr = *gp<u64>(a + 8);
+                const u16 vtype = *gp<u16>(a + 16);
+                const u32 vcnt = *gp<u32>(a + 24);
+                const u64 vptr = *gp<u64>(a + 32);
+                const u32 op = (ops && AddressSpace::get().readable(ops + 4 * i, 4)) ? *gp<u32>(ops + 4 * i) : 0;
+                if (!nlen || !AddressSpace::get().readable(nptr, nlen)) continue;
+                const std::u16string name = upcase(std::u16string(gp<char16_t>(nptr), nlen / 2));
+                PN_INFO("[token] set attr %s op=%u type=%u count=%u", narrow(name).c_str(), op, vtype, vcnt);
+                if (name == u"WIN://SYSAPPID") {
+                    if (op == 3) { pkg_full.clear(); pkg_app.clear(); changed = true; }
+                    else if (vtype == 3 && vcnt >= 2 && vptr && AddressSpace::get().readable(vptr, 32)) {
+                        const u16 l0 = *gp<u16>(vptr), l1 = *gp<u16>(vptr + 16);
+                        const u64 p0 = *gp<u64>(vptr + 8), p1 = *gp<u64>(vptr + 24);
+                        if (l0 && l1 && AddressSpace::get().readable(p0, l0) && AddressSpace::get().readable(p1, l1)) {
+                            pkg_full.assign(gp<char16_t>(p0), l0 / 2);
+                            pkg_app.assign(gp<char16_t>(p1), l1 / 2);
+                            changed = true;
+                        }
+                    }
+                } else if (name == u"WIN://PKG") {
+                    if (op == 3) { pkg_flags = 0; changed = true; }
+                    else if (vtype == 2 && vcnt >= 1 && vptr && AddressSpace::get().readable(vptr, 8)) {
+                        pkg_flags = *gp<u64>(vptr);
+                        changed = true;
+                    }
+                } else if (name == u"WIN://PKGHOSTID") {
+                    if (op == 3) { pkg_host_id = 0; has_pkg_host_id = false; changed = true; }
+                    else if (vtype == 2 && vcnt >= 1 && vptr && AddressSpace::get().readable(vptr, 8)) {
+                        pkg_host_id = *gp<u64>(vptr);
+                        has_pkg_host_id = true;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                const u64 id = logon_of(*t) ? logon_of(*t)->id : logon_id(t->account);
+                const u32 idx = add_logon(id, groups_of(*t), pkg_full, pkg_app, pkg_flags, pkg_host_id, has_pkg_host_id);
+                if (idx) t->logon = idx;
+            }
+        }
+        return st::SUCCESS;
     }
     return st::SUCCESS;
 }

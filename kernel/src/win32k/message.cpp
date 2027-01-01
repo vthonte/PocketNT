@@ -12,6 +12,11 @@
 #include "gpu.hpp"
 #include "window.hpp"
 
+namespace pn {
+extern std::atomic<u64> g_dbg_tid;
+extern void dbg_log_tid(const char* tag, Call& c, const char* extra);
+}  // namespace pn
+
 namespace pn::win32k {
 
 namespace {
@@ -1179,6 +1184,10 @@ NTSYS(NtUserGetQueueStatusReadonly) {
 
 // NtUserMsgWaitForMultipleObjectsEx(count, handles, ms, wake mask, flags)
 NTSYS(NtUserMsgWaitForMultipleObjectsEx) {
+    if (c.th && c.th->tid == pn::g_dbg_tid.load(std::memory_order_relaxed)) {
+        char buf[64]; std::snprintf(buf, sizeof(buf), "n=%u ms=%u mask=%x fl=%x", c.arg32(0), c.arg32(2), c.arg32(3), c.arg32(4));
+        pn::dbg_log_tid("msgwait", c, buf);
+    }
     Queue& q = queue_of(w32(c).tid);
     u32 n = c.arg32(0), ms = c.arg32(2), mask = c.arg32(3), flags = c.arg32(4);
     if (n > 63) return 0xFFFFFFFF;

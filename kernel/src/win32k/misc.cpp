@@ -449,6 +449,14 @@ NTSYS(NtUserFindWindowEx) {
         if (!any_title && upcase(w->title()) != upcase(title)) continue;
         return w->hwnd;
     }
+    if (!any_class || !any_title) {
+        static int miss_log = 0;
+        if (miss_log < 80) {
+            miss_log++;
+            PN_INFO("[win32k] FindWindowEx miss: class='%s' atom=%x title='%s'", narrow(k.text).c_str(), k.atom,
+                    narrow(title).c_str());
+        }
+    }
     return 0;
 }
 
@@ -1035,6 +1043,20 @@ NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
 NTSYS(NtUserDisableThreadIme) { return 1; }
 NTSYS(NtIsOneCoreTransformMode) { return 0; }
 NTSYS(NtUserSetCoreWindow) { return window(c.arg(0)) ? 1 : 0; }
+// NtUserAcquireIAMKey(ULONG64* key): returns the session's Immersive Application Management key for shell window bands.
+NTSYS(NtUserAcquireIAMKey) {
+    if (!c.arg(0)) return 0;
+    *gp<u64>(c.arg(0)) = 0x504E5449414D3031ull;
+    return 1;
+}
+// NtUserEnableIAMAccess(ULONG64 key, BOOL enable)
+NTSYS(NtUserEnableIAMAccess) { return c.arg(0) == 0x504E5449414D3031ull ? 1 : 0; }
+// Shell windowing stubs so ShellAppRuntime.exe can finish initializing its shell controller.
+NTSYS(NtUserSetWindowBand) { return window(c.arg(0)) ? 1 : 0; }
+NTSYS(NtUserRegisterWindowArrangementCallout) { return window(c.arg(0)) ? 1 : 0; }
+NTSYS(NtUserRegisterPointerDeviceNotifications) { return window(c.arg(0)) ? 1 : 0; }
+NTSYS(NtUserShellRegisterHotKey) { return 1; }
+NTSYS(NtUserEnableShellWindowManagementBehavior) { return 1; }
 NTSYS(NtUserSetWindowFeedbackSetting) { return 1; }
 NTSYS(NtUserEnableResizeLayoutSynchronization) { return 1; }
 NTSYS(NtUserGetWindowDisplayAffinity) {

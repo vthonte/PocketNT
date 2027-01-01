@@ -102,6 +102,7 @@ NTSYS(NtTerminateJobObject) {
     {
         ke::Guard g;
         self = ke::in_job(process().cell, o->cell->job);
+        PN_INFO("[job] NtTerminateJobObject status=0x%x self=%d from%s", c.arg32(1), (int)self, cpu_callers(c.uc, 8).c_str());
         ke::end_members(o->cell->job, c.arg32(1), getpid());
     }
     if (self) exit_process(c.arg32(1));
@@ -119,7 +120,7 @@ NTSYS(NtSetInformationJobObject) {
     ke::Guard g;
     switch (cls) {
         case 2: case 9:  // the basic and the extended limits, of which the first are a part
-            if (len != (cls == 2 ? 64u : 144u)) return st::INFO_LENGTH_MISMATCH;
+            if (cls == 2 ? len != 64u : (len != 144u && len != 152u)) return st::INFO_LENGTH_MISMATCH;
             std::memcpy(job->limits, gp<void>(in), len);
             return st::SUCCESS;
         case 4:
@@ -183,7 +184,7 @@ NTSYS(NtQueryInformationJobObject) {
             break;
         }
         case 2: b.assign(job->limits, job->limits + 64); break;
-        case 9: b.assign(job->limits, job->limits + 144); break;
+        case 9: b.assign(job->limits, job->limits + (len >= 152 ? 152 : 144)); break;
         case 3: {
             std::vector<u64> pids;
             for (ke::Cell* p : ke::processes())
@@ -204,9 +205,12 @@ NTSYS(NtQueryInformationJobObject) {
             b.resize(4);
             put32(0, job->ui);
             break;
+        case 10: b.resize(4); break;   // JobObjectEndOfJobTimeInformation
         case 11:  // JobObjectGroupInformation: one processor group (0)
             b.resize(2);
             break;
+        case 12: b.resize(56); break;  // JobObjectNotificationLimitInformation
+        case 13: b.resize(88); break;  // JobObjectLimitViolationInformation
         case 14: {  // JobObjectGroupInformationEx: GROUP_AFFINITY {Mask, Group, Reserved[3]}
             const u32 n = g_config.cpus;
             const u64 mask = n >= 64 ? ~0ull : (1ull << n) - 1;
@@ -214,9 +218,17 @@ NTSYS(NtQueryInformationJobObject) {
             put64(0, mask);
             break;
         }
-        case 15: b.resize(8); break;  // the processor's rate: not limited
+        case 15: b.resize(8); break;   // the processor's rate: not limited
+        case 16: b.resize(4); break;   // JobObjectCompletionFilter
+        case 19: b.resize(len >= 448 ? 448 : 432); break;  // JobObjectExtendedAccountingInformation
+        case 20: b.resize(64); break;  // JobObjectWakeInformation: channel handle + 7 counters
+        case 28: b.resize(16); break;  // JobObjectMemoryUsageInformation: JobMemory, PeakJobMemoryUsed
+        case 29: b.resize(8); break;   // JobObjectSharedCommit: SharedCommit
+        case 30: b.resize(36); break;  // JobObjectContainerId (JOBOBJECT_CONTAINER_IDENTIFIER_V2)
+        case 42: b.resize(72); break;  // JobObjectIoAttribution (JOBOBJECT_IO_ATTRIBUTION_INFORMATION)
+        case 46: b.resize(8); break;   // JobObjectEnergyTrackingState
         default:
-            PN_INFO("[job] information class %u not supported", cls);
+            PN_INFO("[job] information class %u (len=%u) not supported", cls, len);
             return st::INVALID_INFO_CLASS;
     }
     if (len < b.size()) return st::INFO_LENGTH_MISMATCH;

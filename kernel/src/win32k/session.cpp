@@ -493,8 +493,10 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
             return;
         }
         setsid();
-        int null = ::open("/dev/null", O_RDWR);
-        for (int k = 0; k < 3; ++k) dup2(null, k);
+        if (!std::getenv("POCKETNT_HOST_LOG")) {
+            int null = ::open("/dev/null", O_RDWR);
+            for (int k = 0; k < 3; ++k) dup2(null, k);
+        }
         ::close(pfd[1]);
         host_main(pfd[0], -1, w, h, "", kernel_args);
     }

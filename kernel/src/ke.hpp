@@ -38,7 +38,7 @@ struct Job {
     u32 refs = 1;
     Cell* cell = nullptr;   // the object, while there is a handle to it
     Job* parent = nullptr;  // the job its processes were in before
-    alignas(8) u8 limits[144] = {};  // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    alignas(8) u8 limits[152] = {};  // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (144, or 152 on Win11)
     u32 ui = 0, total = 0, active = 0, terminated = 0;
     HostUsage used;  // by its processes that have ended
     bool port = false;

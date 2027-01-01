@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../boot.hpp"
+#include "../hostinfo.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
 #include "../ke.hpp"
@@ -23,6 +24,9 @@
 #include "alpc.hpp"
 
 namespace pn {
+
+extern std::atomic<u64> g_dbg_tid;
+extern void dbg_log_tid(const char* tag, Call& c, const char* extra);
 
 namespace {
 
@@ -289,6 +293,10 @@ NTSTATUS remove_packets(Call& c, IoCompletion& port, u64 out, u32 max, u32* got,
                         WorkerFactory* factory) {
     Clock::time_point deadline;
     bool timed = deadline_of(timeout_ptr, deadline);
+    if (c.th && c.th->tid == g_dbg_tid.load(std::memory_order_relaxed)) {
+        char buf[64]; std::snprintf(buf, sizeof(buf), "max=%u timed=%d q=%zu", max, timed, port.queue.size());
+        dbg_log_tid("iocp", c, buf);
+    }
     std::unique_lock lk(wait_mutex());
     if (factory) {
         factory->waiting++;
@@ -847,7 +855,35 @@ NTSYS(NtOpenPartition) {
 
 // (TargetHandle, SourceHandle, Class, Information, Length)
 NTSYS(NtManagePartition) {
-    PN_INFO("[memory] NtManagePartition class %u, %u bytes, not supported", c.arg32(2), c.arg32(4));
+    u32 cls = c.arg32(2), len = c.arg32(4);
+    u64 out = c.arg(3);
+    if (cls == 0 && len >= 0x58) {  // SystemMemoryPartitionInformation (MEMORY_PARTITION_CONFIGURATION_INFORMATION)
+        if (!out) return st::INVALID_PARAMETER;
+        const auto mem = host_memory();
+        const u64 total = mem.total / 4096;
+        const u64 avail = mem.available / 4096;
+        std::memset(gp<void>(out), 0, len);
+        *gp<u32>(out + 0x0c) = 1;       // NumberOfNumaNodes
+        *gp<u64>(out + 0x10) = avail;   // ResidentAvailablePages
+        *gp<u64>(out + 0x18) = total - avail;  // CommittedPages
+        *gp<u64>(out + 0x20) = total;   // CommitLimit
+        *gp<u64>(out + 0x28) = total - avail;  // PeakCommitment
+        *gp<u64>(out + 0x30) = total;   // TotalNumberOfPages
+        *gp<u64>(out + 0x38) = avail;   // AvailablePages
+        *gp<u64>(out + 0x48) = avail;   // FreePages
+        if (len >= 0xe0) *gp<u64>(out + 0xd8) = total;  // MaximumCommitLimit
+        return st::SUCCESS;
+    }
+    if (cls == 5 && len >= 0x28) {  // SystemMemoryPartitionGetMemoryEvents (MEMORY_PARTITION_MEMORY_EVENTS_INFORMATION)
+        if (!out) return st::INVALID_PARAMETER;
+        u32 access = *gp<u32>(out + 0x08);
+        if (!access) access = 0x1F0003;
+        *gp<u64>(out + 0x10) = handles().insert(std::make_shared<Event>(true, false), access);  // LowCommitCondition
+        *gp<u64>(out + 0x18) = handles().insert(std::make_shared<Event>(true, false), access);  // HighCommitCondition
+        *gp<u64>(out + 0x20) = handles().insert(std::make_shared<Event>(true, false), access);  // MaximumCommitCondition
+        return st::SUCCESS;
+    }
+    PN_INFO("[memory] NtManagePartition class %u, %u bytes, not supported", cls, len);
     return st::INVALID_INFO_CLASS;
 }
 

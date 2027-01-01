@@ -3,6 +3,7 @@
 #pragma once
 #include <initializer_list>
 #include <memory>
+#include <string>
 
 #include "../object.hpp"
 
@@ -48,5 +49,11 @@ u32 allowed_access(u64 sd, const Token& who, const u32* generic, u64 self = 0);
 u32 write_sid(u64 at, u8 authority, std::initializer_list<u32> subs);
 u32 write_account_sid(u64 at, Account a);
 u32 integrity(const Token& t);  // 0x3000 is high
+
+struct PackageInfo {
+    std::u16string full, app;
+};
+const PackageInfo& package_info();
+void set_token_package(const PackageInfo& pkg);
 
 }  // namespace pn

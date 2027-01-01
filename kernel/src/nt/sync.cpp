@@ -18,6 +18,9 @@
 
 namespace pn {
 
+extern std::atomic<u64> g_dbg_tid;
+extern void dbg_log_tid(const char* tag, Call& c, const char* extra);
+
 // ---- object names ---------------------------------------------------------------------------
 
 // CSR gives Win32 the appropriate directory handle. Resolve links relative to
@@ -424,8 +427,71 @@ NTSYS(NtWaitForSingleObject) {
     NTSTATUS s;
     auto o = wait_object(c.arg(0), s);
     if (!o) return s;
+    if (c.th && c.th->tid == g_dbg_tid.load(std::memory_order_relaxed)) {
+        char buf[64]; std::snprintf(buf, sizeof(buf), "t=%d to=%lld", (int)o->type, (long long)(c.arg(2) ? *gp<i64>(c.arg(2)) : 0));
+        dbg_log_tid("wfso", c, buf);
+    }
+    {
+        static int is_ss = -1;
+        static auto boot_t = std::chrono::steady_clock::now();
+        static std::atomic<int> wn{0};
+        if (is_ss < 0) {
+            const auto& ip = process().image_path;
+            is_ss = (ip.find(u"SystemSettings") != std::u16string::npos) ? 1
+                  : (ip.find(u"sihost") != std::u16string::npos) ? 2 : 0;
+        }
+        if (is_ss && wn < 80) {
+            i64 to = c.arg(2) ? *gp<i64>(c.arg(2)) : 0;
+            bool long_to = !c.arg(2) || to <= -40000000LL;
+            if (long_to && std::chrono::steady_clock::now() - boot_t > std::chrono::seconds(is_ss == 2 ? 2 : 4)) {
+                bool sig = false;
+                { std::lock_guard lk(wait_mutex()); sig = o->signaled(c.th); }
+                if (!sig) {
+                    wn++;
+                    std::string stk;
+#ifndef __x86_64__
+                    u64 fp = c.x(29), lr = c.x(30);
+                    char fb[32];
+                    std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)lr);
+                    stk += fb;
+                    for (int i = 0; i < 10 && fp >= 0x10000 && (fp & 7) == 0; ++i) {
+                        u64 next = *gp<u64>(fp), ret = *gp<u64>(fp + 8);
+                        if (!ret) break;
+                        std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)ret);
+                        stk += fb;
+                        if (next <= fp || next - fp > 0x100000) break;
+                        fp = next;
+                    }
+#endif
+                    PN_INFO("[ss-wait%d] tid=%llu type=%d to=%lld stk: %s",
+                            is_ss, (unsigned long long)(c.th ? c.th->tid : 0), (int)o->type, (long long)to, stk.c_str());
+                }
+            }
+        }
+    }
+    auto t0 = std::chrono::steady_clock::now();
     std::vector<std::shared_ptr<Object>> v{o};
     s = wait_objects(c, v, false, c.flag(1), c.arg(2));
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (ms >= 10000 && ms <= 60000) {
+        std::string stk;
+#ifndef __x86_64__
+        u64 fp = c.x(29), lr = c.x(30);
+        char fb[32];
+        std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)lr);
+        stk += fb;
+        for (int i = 0; i < 16 && fp >= 0x10000 && (fp & 7) == 0; ++i) {
+            u64 next = *gp<u64>(fp), ret = *gp<u64>(fp + 8);
+            if (!ret) break;
+            std::snprintf(fb, sizeof(fb), "%llx ", (unsigned long long)ret);
+            stk += fb;
+            if (next <= fp || next - fp > 0x100000) break;
+            fp = next;
+        }
+#endif
+        PN_INFO("[sync-slow] tid=%llu waited=%lldms s=%x type=%d stk: %s",
+                (unsigned long long)(c.th ? c.th->tid : 0), (long long)ms, s, (int)o->type, stk.c_str());
+    }
     // 16 is the most frames that a device can have under way (IDXGIDevice1::SetMaximumFrameLatency).
     if (s == st::SUCCESS && c.th && o->type == ObjType::Semaphore && static_cast<Semaphore*>(o.get())->max == 16)
         c.th->frame_slot = std::static_pointer_cast<Semaphore>(o);
@@ -446,7 +512,13 @@ static NTSTATUS wait_for_multiple(Call& c) {
     return wait_objects(c, v, c.arg32(2) == 0, c.flag(3), c.arg(4));
 }
 
-NTSYS(NtWaitForMultipleObjects) { return wait_for_multiple<i64>(c); }
+NTSYS(NtWaitForMultipleObjects) {
+    if (c.th && c.th->tid == g_dbg_tid.load(std::memory_order_relaxed)) {
+        char buf[64]; std::snprintf(buf, sizeof(buf), "n=%u to=%lld", c.arg32(0), (long long)(c.arg(4) ? *gp<i64>(c.arg(4)) : 0));
+        dbg_log_tid("wfmo", c, buf);
+    }
+    return wait_for_multiple<i64>(c);
+}
 
 NTSYS(NtWaitForMultipleObjects32) { return wait_for_multiple<i32>(c); }  // of a 32-bit program: so are the handles in its array
 
@@ -486,6 +558,10 @@ NTSYS(NtYieldExecution) {
 
 // Keyed-event-free wake-ups used by critical sections, SRW locks and condition variables.
 NTSYS(NtWaitForAlertByThreadId) {
+    if (c.th && c.th->tid == g_dbg_tid.load(std::memory_order_relaxed)) {
+        char buf[64]; std::snprintf(buf, sizeof(buf), "addr=%llx to=%lld", (unsigned long long)c.arg(0), (long long)(c.arg(1) ? *gp<i64>(c.arg(1)) : 0));
+        dbg_log_tid("wfabt", c, buf);
+    }
     Clock::time_point deadline;
     bool timed = deadline_of(c.arg(1), deadline);
     Thread* me = c.th;
