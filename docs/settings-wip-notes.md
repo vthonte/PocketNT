@@ -149,3 +149,16 @@ All 3 open failures (`SystemSettings.exe` hang at `CoreMessaging.dll+0x49820`, `
   2. Investigate `NtUserGetResizeDCompositionSynchronizationObject` (`0x1484`) / `NtUserGetCurrentDpiInfoForWindow` (`0x1436`) / `SetWindowLong(-40)` if `SystemSettings.exe` stays at `roots=0`.
   3. Wire `CoreMessagingRegistrar` + `UMgrLaunchShellInfrastructureHost` + `ShellAppRuntime.exe` into `shell/logon.cpp` and `ms-settings:` into `shell/files.cpp`.
   4. Strip temporary debug logs and run `scripts/test_app.sh` + manual Start / File Explorer / Notepad checks before any release.
+
+## 11. Latest Progress (2027-01-01, `ss116`–`ss119`)
+- **Added 2 missing `win32k` syscalls called by `SystemSettings.exe`:**
+  - `NtUserGetCurrentDpiInfoForWindow` (`0x1436`) in `kernel/src/win32k/misc.cpp` (mirrors `NtGdiGetCurrentDpiInfo`, returning the 12-byte struct with `system_dpi() * 100 / 96` at offset `+8`).
+  - `NtUserGetResizeDCompositionSynchronizationObject` (`0x1484`) in `kernel/src/win32k/dcomp.cpp` (returns a manual-reset signaled `Event` handle in `*arg1` so callers do not get `STATUS_NOT_IMPLEMENTED` / an uninitialized handle).
+- **Major breakthrough in `ss118.log` (with both new syscalls + `test_sihost7.exe`):**
+  - `ActivateApplication: 0x00000000 pid=28944`, `test_aam3.exe exit: 0x00000000`.
+  - Both `0x1436` and `0x1484` warnings disappeared completely.
+  - `SystemSettings.exe` connected to `ShellAppRuntime.exe`'s CoreUI server (`e39b687f-a998-466f-809b-24e0d8ecdf56`), called **`CreateHwndTarget hwnd=1001e topmost=0`**, and executed **6,725 DirectComposition batch commands** (up from 24 in `ss117`!).
+  - Hit `[dxgk] a frame of format 65 is not supported` (`DXGI_FORMAT_A8_UNORM`) right after building the visual tree, and hit `timeout 55` before `commit=2`.
+- **Remaining mystery to solve next (`ss118` vs `ss119` timing race):**
+  - In `ss119` (same two syscalls, per-command `op=` log disabled, `timeout 120`), `SystemSettings.exe` stayed at `commit=1 roots=0` without calling `CreateHwndTarget` or connecting to `ShellAppRuntime.exe`'s CoreUI server (`e39b687f...`). It stopped on its UI thread after the `TextInputServerDefault1` (`op=0x18`) CMR replies without receiving `[alpc-err] res=c0000001` on `sihost`'s CoreUI port.
+  - Investigate: (1) why `ss118` proceeded past `TextInputServerDefault1` / `CapabilityAccessManagerClient.dll` into `CreateHwndTarget` while `ss119` did not (timing of `op=` logging vs CoreUI drain), and (2) add `DXGI_FORMAT_A8_UNORM` (format `65`) support in `dxgk.cpp` once `CreateHwndTarget` reproduces reliably.

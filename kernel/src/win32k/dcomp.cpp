@@ -1213,6 +1213,14 @@ NTSYS(NtUserCreateDCompositionHwndTarget) {
 }
 NTSYS(NtUserDestroyDCompositionHwndTarget) { return 1; }
 
+// NtUserGetResizeDCompositionSynchronizationObject(hwnd, handle* out): return a signaled event handle so callers
+// coordinating DComp resize do not receive STATUS_NOT_IMPLEMENTED / an uninitialized handle.
+NTSYS(NtUserGetResizeDCompositionSynchronizationObject) {
+    if (!window(c.arg(0)) || !c.arg(1)) return 0;
+    put_word(c.arg(1), handles().insert(std::make_shared<Event>(true, true), 0x1F0003));
+    return 1;
+}
+
 // NtCreateCompositionInputSink({size, for whom...}*, handle* out): takes the input of what is composed in a window. Here the
 // window gets it anyway.
 NTSYS(NtCreateCompositionInputSink) {

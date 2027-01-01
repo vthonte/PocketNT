@@ -36,6 +36,14 @@ NTSYS(NtGdiGetCurrentDpiInfo) {
     return 1;
 }
 
+// NtUserGetCurrentDpiInfoForWindow(hwnd, info): same 12-byte DPI info structure as NtGdiGetCurrentDpiInfo.
+NTSYS(NtUserGetCurrentDpiInfoForWindow) {
+    if (!window(c.arg(0)) || !c.arg(1)) return 0;
+    std::memset(gp<void>(c.arg(1)), 0, 12);
+    *gp<u32>(c.arg(1) + 8) = system_dpi() * 100 / 96;
+    return 1;
+}
+
 NTSYS(NtUserRemoteConnectState) { return 0; }
 
 // One desktop and one window station that show anything. A program may make others, to keep what it starts there apart
